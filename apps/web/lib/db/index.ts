@@ -7,7 +7,11 @@ import sqlite3 from "sqlite3";
 import path from "path";
 import fs from "fs";
 
-const DB_PATH = process.env.DB_PATH ?? path.join(process.cwd(), "beta_auth.db");
+// Vercel functions have a read-only filesystem except /tmp, so keep the SQLite
+// file there when running on Vercel. Local development stays next to the app.
+const DB_PATH =
+  process.env.DB_PATH ??
+  path.join(process.env.VERCEL ? "/tmp" : process.cwd(), "beta_auth.db");
 const SCHEMA_PATH = path.join(process.cwd(), "lib/db/schema.sql");
 
 let _db: sqlite3.Database | null = null;
