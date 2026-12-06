@@ -4,7 +4,7 @@ const nextConfig: NextConfig = {
   /* config options here */
   serverExternalPackages: ["sqlite3"],
   outputFileTracingIncludes: {
-    "/api/**": ["./lib/db/schema.sql"],
+    "/api/**": ["./lib/db/*.sql"],
   },
   cacheComponents: true,
   partialPrefetching: true,

@@ -51,12 +51,12 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
     return NextResponse.json({ error: "Passwords do not match." }, { status: 400 });
   }
 
-  const existingUser = await dbGet("SELECT id FROM users WHERE username = ? COLLATE NOCASE", [username]);
+  const existingUser = await dbGet("SELECT id FROM users WHERE LOWER(username) = LOWER(?)", [username]);
   if (existingUser) {
     return NextResponse.json({ error: "Username is already taken." }, { status: 409 });
   }
 
-  const existingEmail = await dbGet("SELECT id FROM users WHERE email = ? COLLATE NOCASE", [email]);
+  const existingEmail = await dbGet("SELECT id FROM users WHERE LOWER(email) = LOWER(?)", [email]);
   if (existingEmail) {
     return NextResponse.json(
       { error: "An account with this email already exists." },

@@ -33,25 +33,31 @@ export async function GET(req: NextRequest): Promise<NextResponse> {
 
     if (type === "ratelimits") {
       const configs = await dbAll(`SELECT * FROM rate_limit_configs`);
-      const activeBlocks = await dbAll(
-        `SELECT r.*, datetime(r.window_start, '+' || c.window_seconds || ' seconds') as reset_at
+      const activeBlocksRaw = await dbAll(
+        `SELECT r.*, c.window_seconds as window_seconds
          FROM rate_limits r
          JOIN rate_limit_configs c ON r.action = c.action
          WHERE r.attempts >= c.max_attempts
          ORDER BY r.window_start DESC LIMIT 50`
       );
+      const activeBlocks = activeBlocksRaw.map((row: any) => ({
+        ...row,
+        reset_at: new Date(
+          new Date(row.window_start).getTime() + Number(row.window_seconds) * 1000
+        ).toISOString(),
+      }));
       return NextResponse.json({ configs, activeBlocks });
     }
 
     // Default: Overview Stats
-    const totalQueries = (await dbGet<{ count: number }>("SELECT COUNT(*) as count FROM query_logs"))?.count ?? 0;
-    const hallucinations = (await dbGet<{ count: number }>(
+    const totalQueries = Number((await dbGet<{ count: number }>("SELECT COUNT(*) as count FROM query_logs"))?.count ?? 0);
+    const hallucinations = Number((await dbGet<{ count: number }>(
       "SELECT COUNT(*) as count FROM query_logs WHERE verdict = 'needs_correction'"
-    ))?.count ?? 0;
-    const totalLogs = (await dbGet<{ count: number }>("SELECT COUNT(*) as count FROM system_logs"))?.count ?? 0;
-    const securityAlerts = (await dbGet<{ count: number }>(
+    ))?.count ?? 0);
+    const totalLogs = Number((await dbGet<{ count: number }>("SELECT COUNT(*) as count FROM system_logs"))?.count ?? 0);
+    const securityAlerts = Number((await dbGet<{ count: number }>(
       "SELECT COUNT(*) as count FROM system_logs WHERE level = 'security' OR level = 'error'"
-    ))?.count ?? 0;
+    ))?.count ?? 0);
 
     const recentQueries = await dbAll("SELECT * FROM query_logs ORDER BY created_at DESC LIMIT 5");
     const recentLogs = await dbAll("SELECT * FROM system_logs ORDER BY created_at DESC LIMIT 5");

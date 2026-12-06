@@ -50,7 +50,7 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
   }>(
     `SELECT id, username, email, password_hash, role, email_verified, is_active
      FROM users
-     WHERE username = ? COLLATE NOCASE OR email = ? COLLATE NOCASE
+     WHERE LOWER(username) = LOWER(?) OR LOWER(email) = LOWER(?)
      LIMIT 1`,
     [username, username]
   );

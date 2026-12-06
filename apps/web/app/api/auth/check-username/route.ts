@@ -12,7 +12,7 @@ export async function GET(req: NextRequest): Promise<NextResponse> {
     return NextResponse.json({ available: false, message: "Invalid characters" });
   }
 
-  const existing = await dbGet("SELECT id FROM users WHERE username = ? COLLATE NOCASE", [username]);
+  const existing = await dbGet("SELECT id FROM users WHERE LOWER(username) = LOWER(?)", [username]);
 
   return NextResponse.json({
     available: !existing,
