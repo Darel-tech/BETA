@@ -34,6 +34,25 @@ function IconMail() {
 
 type Step = 1 | 2 | 3 | 4;
 
+function StepDots({ step }: { step: Step }) {
+  return (
+    <div style={{ display: "flex", justifyContent: "center", gap: 6, marginBottom: 20 }}>
+      {[1, 2, 3].map((s) => (
+        <div
+          key={s}
+          style={{
+            width: s <= step ? 24 : 8,
+            height: 8,
+            borderRadius: 99,
+            background: s < step ? "var(--bk-brand-text)" : s === step ? "var(--bk-brand)" : "var(--bk-line)",
+            transition: "all 0.3s var(--ease)",
+          }}
+        />
+      ))}
+    </div>
+  );
+}
+
 export default function ForgotPasswordPage() {
   const router = useRouter();
   const [step, setStep] = useState<Step>(1);
@@ -195,26 +214,6 @@ export default function ForgotPasswordPage() {
     }
   }
 
-  // ── Step indicator ──────────────────────────────────────────────────────────
-  function StepDots() {
-    return (
-      <div style={{ display: "flex", justifyContent: "center", gap: 6, marginBottom: 20 }}>
-        {[1, 2, 3].map((s) => (
-          <div
-            key={s}
-            style={{
-              width: s <= step ? 24 : 8,
-              height: 8,
-              borderRadius: 99,
-              background: s < step ? "var(--brand-500)" : s === step ? "var(--brand-grad)" : "var(--border)",
-              transition: "all 0.3s var(--ease)",
-            }}
-          />
-        ))}
-      </div>
-    );
-  }
-
   return (
     <AuthBackground>
       <AuthCard>
@@ -223,10 +222,10 @@ export default function ForgotPasswordPage() {
         {/* ── Step 1 ── */}
         {step === 1 && (
           <>
-            <h1 style={{ fontSize: 22, fontWeight: 800, color: "var(--text)", textAlign: "center", margin: "0 0 6px" }}>
+            <h1 style={{ fontSize: 22, fontWeight: 800, color: "var(--bk-ink)", textAlign: "center", margin: "0 0 6px" }}>
               Forgot Password?
             </h1>
-            <p style={{ fontSize: 13, color: "var(--text-muted)", textAlign: "center", marginBottom: 24 }}>
+            <p style={{ fontSize: 13, color: "var(--bk-muted)", textAlign: "center", marginBottom: 24 }}>
               Enter your registered email and we&apos;ll send you a reset code.
             </p>
             <form onSubmit={handleSend} style={{ display: "flex", flexDirection: "column", gap: 14 }}>
@@ -250,11 +249,11 @@ export default function ForgotPasswordPage() {
         {/* ── Step 2 ── */}
         {step === 2 && (
           <>
-            <StepDots />
-            <h1 style={{ fontSize: 22, fontWeight: 800, color: "var(--text)", textAlign: "center", margin: "0 0 6px" }}>
+            <StepDots step={step} />
+            <h1 style={{ fontSize: 22, fontWeight: 800, color: "var(--bk-ink)", textAlign: "center", margin: "0 0 6px" }}>
               Enter Reset Code
             </h1>
-            <p style={{ fontSize: 13, color: "var(--text-muted)", textAlign: "center", marginBottom: 24 }}>
+            <p style={{ fontSize: 13, color: "var(--bk-muted)", textAlign: "center", marginBottom: 24 }}>
               We sent a 6-digit code to <strong>{email}</strong>
             </p>
             <form onSubmit={handleVerifyOtp} style={{ display: "flex", flexDirection: "column", gap: 20 }}>
@@ -273,10 +272,10 @@ export default function ForgotPasswordPage() {
                     disabled={loading}
                     style={{
                       width: 46, height: 54, textAlign: "center", fontSize: 22, fontWeight: 700,
-                      color: "var(--text)", background: "rgba(255,255,255,0.90)",
-                      border: `2px solid ${digit ? "var(--brand-500)" : "var(--border)"}`,
-                      borderRadius: "var(--r-sm)", outline: "none",
-                      boxShadow: digit ? "0 0 0 3px rgba(47,107,255,0.12)" : "var(--inset)",
+                      color: "var(--bk-ink)", background: "rgba(255,255,255,0.90)",
+                      border: `2px solid ${digit ? "var(--bk-brand-text)" : "var(--bk-line)"}`,
+                      borderRadius: "0px", outline: "none",
+                      boxShadow: digit ? "0 0 0 3px var(--bk-brand)" : "none",
                       transition: "border-color 0.2s, box-shadow 0.2s",
                     }}
                   />
@@ -295,7 +294,7 @@ export default function ForgotPasswordPage() {
                     background: "none", border: "none",
                     cursor: countdown > 0 ? "default" : "pointer",
                     fontSize: 13,
-                    color: countdown > 0 ? "var(--text-muted)" : "var(--brand-500)",
+                    color: countdown > 0 ? "var(--bk-muted)" : "var(--bk-brand-text)",
                     fontWeight: 500,
                   }}
                 >
@@ -309,11 +308,11 @@ export default function ForgotPasswordPage() {
         {/* ── Step 3 ── */}
         {step === 3 && (
           <>
-            <StepDots />
-            <h1 style={{ fontSize: 22, fontWeight: 800, color: "var(--text)", textAlign: "center", margin: "0 0 6px" }}>
+            <StepDots step={step} />
+            <h1 style={{ fontSize: 22, fontWeight: 800, color: "var(--bk-ink)", textAlign: "center", margin: "0 0 6px" }}>
               Set New Password
             </h1>
-            <p style={{ fontSize: 13, color: "var(--text-muted)", textAlign: "center", marginBottom: 24 }}>
+            <p style={{ fontSize: 13, color: "var(--bk-muted)", textAlign: "center", marginBottom: 24 }}>
               Choose a strong password for your account.
             </p>
             <form onSubmit={handleReset} style={{ display: "flex", flexDirection: "column", gap: 14 }}>
@@ -350,20 +349,20 @@ export default function ForgotPasswordPage() {
             <div
               style={{
                 width: 64, height: 64, borderRadius: "50%",
-                background: "rgba(23,178,106,0.12)",
-                border: "2px solid rgba(23,178,106,0.3)",
+                background: "var(--bk-success-soft)",
+                border: "2px solid var(--bk-success)",
                 display: "flex", alignItems: "center", justifyContent: "center",
                 margin: "0 auto 20px",
               }}
             >
-              <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="#17B26A" strokeWidth="2.5">
+              <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="var(--bk-success-text)" strokeWidth="2.5">
                 <polyline points="20 6 9 17 4 12" />
               </svg>
             </div>
-            <h1 style={{ fontSize: 22, fontWeight: 800, color: "var(--text)", margin: "0 0 10px" }}>
+            <h1 style={{ fontSize: 22, fontWeight: 800, color: "var(--bk-ink)", margin: "0 0 10px" }}>
               Password Reset!
             </h1>
-            <p style={{ fontSize: 13, color: "var(--text-muted)", marginBottom: 24 }}>
+            <p style={{ fontSize: 13, color: "var(--bk-muted)", marginBottom: 24 }}>
               Your password has been updated successfully.<br />
               Sign in with your new password.
             </p>
@@ -374,8 +373,8 @@ export default function ForgotPasswordPage() {
         )}
 
         {step !== 4 && (
-          <p style={{ textAlign: "center", fontSize: 12, color: "var(--text-muted)", marginTop: 20 }}>
-            <Link href="/auth/login" style={{ color: "var(--brand-500)", textDecoration: "none" }}>
+          <p style={{ textAlign: "center", fontSize: 12, color: "var(--bk-muted)", marginTop: 20 }}>
+            <Link href="/auth/login" style={{ color: "var(--bk-brand-text)", textDecoration: "none" }}>
               ← Back to Sign In
             </Link>
           </p>

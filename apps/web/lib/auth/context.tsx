@@ -64,7 +64,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   useEffect(() => {
-    fetchUser();
+    // Defer the first session check so its state updates never run inside the
+    // effect body, which would cause a cascading render.
+    queueMicrotask(() => { void fetchUser(); });
   }, [fetchUser]);
 
   const logout = useCallback(async () => {

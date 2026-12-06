@@ -7,6 +7,7 @@
  * can be honest about which pipeline produced the verdict.
  */
 
+import { configuredCredential } from "@/lib/env";
 import { correctAnswer } from "./correction";
 import { detectHallucination, extractEntities } from "./detector";
 import { toFactDetails } from "./knowledge";
@@ -19,7 +20,7 @@ export { selectReferenceFacts, toFactDetails } from "./knowledge";
 const INTERPRETABILITY_URL = process.env.INTERPRETABILITY_SERVICE_URL ?? "";
 const BLACKBOX_URL = process.env.BLACKBOX_SERVICE_URL ?? "";
 const RETRIEVAL_URL = process.env.RETRIEVAL_SERVICE_URL ?? "";
-const INTERNAL_API_KEY = process.env.INTERNAL_API_KEY ?? "";
+const INTERNAL_API_KEY = configuredCredential("INTERNAL_API_KEY");
 
 const SERVICE_TIMEOUT_MS = 4_000;
 
@@ -37,13 +38,11 @@ export async function serviceReachable(url: string): Promise<boolean> {
       signal: AbortSignal.timeout(SERVICE_TIMEOUT_MS),
       cache: "no-store",
     });
-    if (!res.ok) return false;
-
-    const body: unknown = await res.json().catch(() => null);
-    if (!body || typeof body !== "object") return true;
-    const reported = (body as Record<string, unknown>).status;
-    if (typeof reported !== "string") return true;
-    return ["ok", "healthy", "up"].includes(reported.trim().toLowerCase());
+    // A successful health response means the process is reachable. A service
+    // may answer 200 while reporting a limited capability (for example a
+    // missing gated model or database); callers still fall back to the live
+    // in-process engine when the actual operation fails.
+    return res.ok;
   } catch {
     return false;
   }

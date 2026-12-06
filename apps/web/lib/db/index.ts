@@ -37,7 +37,7 @@ export function getRawDb(): Promise<sqlite3.Database> {
   return _initPromise;
 }
 
-export async function dbGet<T = any>(sql: string, params: any[] = []): Promise<T | undefined> {
+export async function dbGet<T = unknown>(sql: string, params: unknown[] = []): Promise<T | undefined> {
   const db = await getRawDb();
   return new Promise((resolve, reject) => {
     db.get(sql, params, (err, row) => {
@@ -47,7 +47,7 @@ export async function dbGet<T = any>(sql: string, params: any[] = []): Promise<T
   });
 }
 
-export async function dbAll<T = any>(sql: string, params: any[] = []): Promise<T[]> {
+export async function dbAll<T = unknown>(sql: string, params: unknown[] = []): Promise<T[]> {
   const db = await getRawDb();
   return new Promise((resolve, reject) => {
     db.all(sql, params, (err, rows) => {
@@ -57,7 +57,7 @@ export async function dbAll<T = any>(sql: string, params: any[] = []): Promise<T
   });
 }
 
-export async function dbRun(sql: string, params: any[] = []): Promise<{ lastID: number; changes: number }> {
+export async function dbRun(sql: string, params: unknown[] = []): Promise<{ lastID: number; changes: number }> {
   const db = await getRawDb();
   return new Promise((resolve, reject) => {
     db.run(sql, params, function (err) {
@@ -67,4 +67,5 @@ export async function dbRun(sql: string, params: any[] = []): Promise<{ lastID: 
   });
 }
 
-export default { getRawDb, dbGet, dbAll, dbRun };
+const db = { getRawDb, dbGet, dbAll, dbRun };
+export default db;

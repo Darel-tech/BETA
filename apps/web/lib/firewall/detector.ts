@@ -365,10 +365,11 @@ export async function detectHallucination(options: DetectOptions): Promise<Detec
   ];
 
   if (!options.skipResampling) {
+    const consistencyPctText = `${(consistency.score * 100).toFixed(0)}%`;
     evidenceItems.push({
       kind: "consistency",
-      statement: `Answer recurred across ${consistency.samples.length} independent samples`,
-      detail: `${consistency.uniqueClusters} distinct meaning cluster(s); mean content overlap ${(consistency.score * 100).toFixed(0)}%.`,
+      statement: `Answer recurred across ${consistency.samples.length} independent sample(s)`,
+      detail: `${consistency.uniqueClusters} distinct meaning cluster(s); mean content overlap ${consistencyPctText} (${consistency.score >= 0.45 ? "stable" : "unstable"}).`,
       supports: consistency.score >= 0.45,
     });
   }
@@ -377,55 +378,87 @@ export async function detectHallucination(options: DetectOptions): Promise<Detec
   let verdict: Verdict;
   let confidence: number;
 
+  const totalClaims = Math.max(1, judge.items.length);
+  const supportRatio = supported.length / totalClaims;
+  const unverifiableRatio = unverifiable.length / totalClaims;
+  const contradictionRatio = contradicted.length / totalClaims;
+  const stability = options.skipResampling ? 0.72 : consistency.score;
+  const hasReferencePremises = referenceFacts.length + retrievalFacts.length > 0;
+
+  // Confidence is calibrated to a user-facing percent (0-100%).
+  // Scheme:
+  // - Contradicted claim => needs_correction.
+  // - Reference premises present => trust only when claims are supported + stable.
+  // - No reference premises => absence of evidence is NOT contradiction.
+  //   Use self-consistency (and no contradiction); mark claims as unchecked.
   if (!judge.available) {
     // Never invent a verdict when the judge itself failed.
     verdict = "uncertain";
     confidence = 0.3;
   } else if (contradicted.length > 0) {
     verdict = "needs_correction";
-    confidence = clamp(0.55 + (contradicted.length / Math.max(judge.items.length, 1)) * 0.4);
+    confidence = clamp(0.28 + contradictionRatio * 0.52 - stability * 0.08);
   } else if (judge.items.length === 0) {
     verdict = "uncertain";
     confidence = 0.4;
-  } else {
-    const supportRatio = supported.length / judge.items.length;
-    const unverifiableRatio = unverifiable.length / judge.items.length;
-    const stability = options.skipResampling ? 0.7 : consistency.score;
-
-    if (supportRatio >= 0.6 && stability >= 0.4 && unverifiableRatio <= 0.34) {
+  } else if (!hasReferencePremises) {
+    // No reference facts matched: do not invent "supported" evidence.
+    // Use self-consistency as the available signal; label as consistency-only.
+    if (stability >= 0.55) {
       verdict = "trustworthy";
-      confidence = clamp(0.5 + supportRatio * 0.3 + stability * 0.2);
+      confidence = clamp(0.72 + (stability - 0.55) * 0.75); // ~72-96%
+    } else if (stability >= 0.42) {
+      verdict = "uncertain";
+      confidence = clamp(0.5 + (stability - 0.42) * 1.0); // ~50-63%
     } else {
       verdict = "uncertain";
-      confidence = clamp(0.35 + supportRatio * 0.25 + stability * 0.2);
+      confidence = clamp(0.32 + stability * 0.4); // ~32-49%
+    }
+  } else {
+    if (supportRatio >= 0.6 && stability >= 0.45 && unverifiableRatio <= 0.34) {
+      verdict = "trustworthy";
+      confidence = clamp(0.68 + supportRatio * 0.2 + stability * 0.12 - unverifiableRatio * 0.1);
+    } else if (supportRatio >= 0.34 && contradictionRatio === 0 && stability >= 0.4) {
+      verdict = "uncertain";
+      confidence = clamp(0.48 + supportRatio * 0.2 + stability * 0.12 - unverifiableRatio * 0.1);
+    } else {
+      verdict = "uncertain";
+      confidence = clamp(0.34 + supportRatio * 0.2 + stability * 0.18 - unverifiableRatio * 0.08);
     }
   }
 
+  confidence = Math.round(confidence * 100) / 100;
+
+  const consistencyPct = Math.round(consistency.score * 1000) / 10; // one decimal %
   const signalList: FirewallSignal[] = [
     {
       label: "Resample consistency",
-      value: Number(consistency.score.toFixed(3)),
+      value: consistencyPct,
       detail: options.skipResampling
         ? "Skipped for this check."
-        : `${consistency.samples.length} samples · ${consistency.uniqueClusters} meaning cluster(s)`,
-      risk: consistency.score < 0.45,
+        : `${consistency.samples.length} sample(s), ${consistency.uniqueClusters} meaning cluster(s), ${consistencyPct}% overlap`,
+      risk: !options.skipResampling && consistency.score < 0.45,
     },
     {
       label: "Contradicted claims",
       value: contradicted.length,
-      detail: `${contradicted.length} of ${judge.items.length} atomic claims contradict reference evidence`,
+      detail: `${contradicted.length} of ${judge.items.length} atomic claim(s) contradict reference evidence`,
       risk: contradicted.length > 0,
     },
     {
       label: "Supported claims",
       value: supported.length,
-      detail: `${supported.length} of ${judge.items.length} atomic claims are entailed by reference evidence`,
+      detail: hasReferencePremises
+        ? `${supported.length} of ${judge.items.length} atomic claim(s) are supported by reference evidence`
+        : "No reference premises available; support could not be evidence-checked",
     },
     {
       label: "Unverifiable claims",
       value: unverifiable.length,
-      detail: "Claims with no supporting reference fact (not treated as truth).",
-      risk: unverifiable.length > 0,
+      detail: hasReferencePremises
+        ? "Claims with no supporting reference fact (not treated as truth)."
+        : "No reference premises available for this answer; claims were not evidence-checked.",
+      risk: hasReferencePremises && unverifiable.length > 0,
     },
     {
       label: "Entities extracted",
@@ -435,7 +468,18 @@ export async function detectHallucination(options: DetectOptions): Promise<Detec
     {
       label: "Reference premises",
       value: referenceFacts.length + retrievalFacts.length,
-      detail: "Independent facts used as NLI premises",
+      detail: hasReferencePremises
+        ? "Independent facts used as NLI premises"
+        : "No matching reference premises found; verdict uses self-consistency only",
+      risk: !hasReferencePremises,
+    },
+    {
+      label: "Confidence score",
+      value: Math.round(confidence * 1000) / 10,
+      detail: hasReferencePremises
+        ? "Calibrated percent from support/contradiction/consistency (evidence-checked)."
+        : "Calibrated percent from self-consistency only (no reference evidence).",
+      risk: confidence < 0.45,
     },
   ];
 

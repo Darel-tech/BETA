@@ -23,7 +23,7 @@ class Settings(BaseSettings):
 
     # Database URLs
     DATABASE_URL: str = Field(
-        default="postgresql://user:pass@localhost:5432/neondb?sslmode=disable"
+        default="postgresql://localhost/neondb?sslmode=disable"
     )
     DATABASE_URL_DIRECT: str | None = None
     DB_POOL_MIN_SIZE: int = 2

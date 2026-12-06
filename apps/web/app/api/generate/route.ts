@@ -1,11 +1,15 @@
-import { after, NextResponse } from "next/server";
+import { after, NextRequest, NextResponse } from "next/server";
+import { configuredCredential } from "@/lib/env";
 import { createGenerationUsageProof } from "@/lib/telemetry/usage-proof";
 import { logCheckRun } from "@/lib/telemetry";
-import { generateBlackboxAnswer } from "@/lib/llm";
+import { generateResilient, safeErrorMessage } from "@/lib/llm/resilient";
 import { serviceReachable } from "@/lib/firewall";
+import { consumeApiToken, rateLimitHeaders, rateLimitResponse } from "@/lib/rate-limit";
+import { getSession } from "@/lib/auth/middleware";
+import { logTokenUsage } from "@/lib/telemetry/token-usage";
 
 const INTERPRETABILITY_URL = process.env.INTERPRETABILITY_SERVICE_URL ?? "";
-const INTERNAL_API_KEY = process.env.INTERNAL_API_KEY ?? "";
+const INTERNAL_API_KEY = configuredCredential("INTERNAL_API_KEY");
 
 const VALID_MODELS = ["local-gemma", "chatgpt", "claude", "groq", "openrouter"];
 
@@ -13,6 +17,19 @@ interface HistoryTurn {
   role: "user" | "assistant";
   content: string;
 }
+
+type Generated = {
+  answer: string;
+  provider: string;
+  model: string;
+  latency_ms: number;
+  input_tokens: number | null;
+  output_tokens: number | null;
+  cached_input_tokens: number | null;
+  mode: "microservice" | "inprocess";
+  fallback_notice: string | null;
+  attempts: string[];
+};
 
 /** Build a bounded contextual prompt for real chat follow-ups. */
 function buildGenerationPrompt(question: string, history: unknown): string {
@@ -93,29 +110,38 @@ async function generateLocal(question: string) {
     output_tokens: typeof data.output_tokens === "number" ? data.output_tokens : null,
     cached_input_tokens: typeof data.cached_input_tokens === "number" ? data.cached_input_tokens : null,
     mode: "microservice" as const,
+    fallback_notice: null,
+    attempts: [],
   };
 }
 
-/** Real answer generation through the configured free-tier LLM providers. */
+/** Real answer generation with retry + a second live provider as fallback. */
 async function generateWithProvider(question: string, model: string) {
-  const result = await generateBlackboxAnswer(question, {
+  const started = Date.now();
+  const result = await generateResilient(question, {
     temperature: 0.2,
-    maxTokens: 300,
+    maxTokens: 1024,
     noCache: true,
-  });
+  }, model);
   return {
     answer: result.text,
     provider: result.provider,
     model: result.model,
-    latency_ms: 0,
+    latency_ms: Date.now() - started,
     input_tokens: null,
     output_tokens: null,
     cached_input_tokens: null,
     mode: "inprocess" as const,
+    fallback_notice: result.fallback_notice,
+    attempts: result.attempts,
   };
 }
 
-export async function POST(request: Request) {
+export async function POST(request: NextRequest) {
+  const rate = await consumeApiToken(request);
+  if (!rate.allowed) return rateLimitResponse(rate);
+
+  const session = await getSession(request);
   let activeModel: string | null = null;
   let generationStartedAt: number | null = null;
   try {
@@ -131,15 +157,33 @@ export async function POST(request: Request) {
     generationStartedAt = Date.now();
     const generationPrompt = buildGenerationPrompt(prompt, history);
 
-    let generated;
+    let generated: Generated;
+    let fallbackNotice: string | null = null;
+
     if (model === "local-gemma" && INTERPRETABILITY_URL && await serviceReachable(INTERPRETABILITY_URL)) {
-      generated = await generateLocal(generationPrompt);
+      try {
+        generated = await generateLocal(generationPrompt);
+      } catch (err) {
+        fallbackNotice = `Gemma service unavailable: ${safeErrorMessage(err)}`;
+        generated = await generateWithProvider(generationPrompt, model);
+        fallbackNotice = generated.fallback_notice
+          ? `${fallbackNotice} · ${generated.fallback_notice}`
+          : `${fallbackNotice} · Fallback used: live LLM provider`;
+      }
     } else {
       generated = await generateWithProvider(generationPrompt, model);
+      fallbackNotice = generated.fallback_notice;
     }
 
     if (!generated.answer.trim()) throw new Error("The model returned an empty response.");
     const latencyMs = generated.latency_ms || Date.now() - generationStartedAt;
+
+    after(() => logTokenUsage({
+      userId: session ? Number(session.sub) || null : null,
+      model: generated.model,
+      inputTokens: generated.input_tokens ?? 0,
+      outputTokens: generated.output_tokens ?? 0,
+    }));
 
     return NextResponse.json({
       answer: generated.answer,
@@ -150,21 +194,25 @@ export async function POST(request: Request) {
       output_tokens: generated.output_tokens,
       cached_input_tokens: generated.cached_input_tokens,
       mode: generated.mode,
+      fallback_notice: fallbackNotice,
       usage_proof: createGenerationUsageProof({
         model_name: generated.model,
         input_tokens: generated.input_tokens,
         output_tokens: generated.output_tokens,
         cached_input_tokens: generated.cached_input_tokens,
       }, prompt, generated.answer),
-    });
+    }, { headers: rateLimitHeaders(rate) });
   } catch (err) {
     const timedOut = err instanceof Error && err.name === "TimeoutError";
     const message = timedOut
       ? "Model generation timed out."
-      : err instanceof Error ? err.message : "Generation failed.";
+      : safeErrorMessage(err);
     if (activeModel && generationStartedAt != null) {
       recordGenerationFailure(activeModel, generationStartedAt, message, timedOut ? 504 : 503);
     }
-    return NextResponse.json({ error: message }, { status: timedOut ? 504 : 503 });
+    return NextResponse.json(
+      { error: message },
+      { status: timedOut ? 504 : 503, headers: rateLimitHeaders(rate) }
+    );
   }
 }

@@ -1,6 +1,6 @@
 /**
- * Next.js Edge Middleware — route protection.
- * Runs on every request before rendering.
+ * Next.js 16 Proxy — route protection.
+ * Runs on every request before rendering. (Next.js 16 renamed middleware to proxy.)
  */
 
 import { NextRequest, NextResponse } from "next/server";
@@ -11,13 +11,14 @@ const JWT_SECRET = new TextEncoder().encode(
 );
 
 // Routes that require authentication
-const PROTECTED = ["/chat", "/compare", "/status"];
+const PROTECTED = ["/chat", "/compare", "/status", "/dashboard"];
 // Routes that require admin role
 const ADMIN_ONLY = ["/admin"];
-// Routes only for unauthenticated users (redirect to /chat if signed in)
-const AUTH_ONLY = ["/auth/login", "/auth/signup", "/auth/forgot-password"];
+// Routes only for unauthenticated users (redirect away if signed in).
+// /auth/admin is the hidden admin sign-in; keep it out of the public login page.
+const AUTH_ONLY = ["/auth/login", "/auth/signup", "/auth/forgot-password", "/auth/admin"];
 
-export async function middleware(req: NextRequest) {
+export async function proxy(req: NextRequest) {
   const { pathname } = req.nextUrl;
 
   const accessToken = req.cookies.get("beta_access")?.value;
@@ -37,10 +38,16 @@ export async function middleware(req: NextRequest) {
   const isAuthenticated = !!payload;
   const isAdmin = payload?.role === "admin";
 
-  // Redirect authenticated users away from auth pages
+  // Redirect authenticated users away from auth pages. Admins go to their
+  // console; regular users land on the product landing page first.
   if (isAuthenticated && AUTH_ONLY.some((p) => pathname.startsWith(p))) {
-    const dest = isAdmin ? "/admin" : "/chat";
+    const dest = isAdmin ? "/admin" : "/";
     return NextResponse.redirect(new URL(dest, req.url));
+  }
+
+  // The app opens on the login page. Signed-in users see the landing page.
+  if (pathname === "/" && !isAuthenticated) {
+    return NextResponse.redirect(new URL("/auth/login", req.url));
   }
 
   // Protect routes requiring authentication
@@ -60,7 +67,7 @@ export async function middleware(req: NextRequest) {
       return NextResponse.redirect(url);
     }
     if (!isAdmin) {
-      return NextResponse.redirect(new URL("/chat", req.url));
+      return NextResponse.redirect(new URL("/", req.url));
     }
   }
 
@@ -69,9 +76,11 @@ export async function middleware(req: NextRequest) {
 
 export const config = {
   matcher: [
+    "/",
     "/chat/:path*",
     "/compare/:path*",
     "/status/:path*",
+    "/dashboard/:path*",
     "/admin/:path*",
     "/auth/:path*",
   ],

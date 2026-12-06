@@ -1,3 +1,4 @@
+import { configuredCredential } from "@/lib/env";
 import { LLMProvider, ProviderStatus, GenerateOptions, GenerateResult } from "../types";
 import { getCachedPrompt, setCachedPrompt, checkAndIncrementDailyLimit } from "../cache";
 
@@ -5,7 +6,7 @@ export class GroqProvider implements LLMProvider {
   name = "Groq";
 
   private getApiKey(): string {
-    return (process.env.GROQ_API_KEY ?? "").trim();
+    return configuredCredential("GROQ_API_KEY");
   }
 
   getDefaultModel(): string {

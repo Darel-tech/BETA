@@ -7,7 +7,8 @@
     "build": "next build",
     "start": "next start",
     "lint": "eslint",
-    "seed:admin": "node scripts/seed-admin.mjs"
+    "seed:admin": "node scripts/seed-admin.mjs",
+    "seed:admin:reset": "node scripts/seed-admin.mjs --reset"
   },
   "dependencies": {
     "@neon/realtime": "^0.2.1",

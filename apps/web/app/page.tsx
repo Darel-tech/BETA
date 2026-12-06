@@ -22,8 +22,8 @@ export default function Home() {
     if (e) e.preventDefault();
     if (!question.trim() || loading) return;
     setLoading(true);
-    // Navigate to /compare with the question as a URL param
-    router.push(`/compare?q=${encodeURIComponent(question.trim())}`);
+    // Chat starts the real generation + verification immediately from this param.
+    router.push(`/chat?q=${encodeURIComponent(question.trim())}`);
   }
 
   function handleKeyDown(e: React.KeyboardEvent<HTMLTextAreaElement>) {
@@ -49,9 +49,9 @@ export default function Home() {
           </h1>
 
           <p className="mt-5 text-base leading-relaxed text-[var(--bk-muted)]">
-            BETA sends your question to Gemma, Groq, and OpenRouter — then
-            fact-checks all three answers against a real knowledge base and shows
-            you a side-by-side verdict.
+            BETA generates a real answer and automatically checks every claim, then
+            shows the evidence and any grounded correction. Switch to Compare when
+            you want the side-by-side model view.
           </p>
 
           <div className="mt-8 flex flex-wrap justify-center gap-3 text-sm">
@@ -69,16 +69,17 @@ export default function Home() {
                 onKeyDown={handleKeyDown}
                 placeholder="Ask anything… e.g. When did the Berlin Wall fall?"
                 rows={2}
+                maxLength={4000}
                 disabled={loading}
                 className="bk-input min-h-14 max-h-52 w-full resize-none border-0 shadow-none focus:translate-x-0 focus:translate-y-0"
                 style={{ minHeight: "56px", maxHeight: "200px" }}
               />
               <div className="flex flex-wrap items-center justify-between gap-3 px-3 pb-2 pt-1">
                 <span className="text-[11px] text-[var(--bk-muted)]">
-                  Press <kbd className="bk-badge bk-badge--paper mx-1">Enter</kbd> to compare all models
+                  Press <kbd className="bk-badge bk-badge--paper mx-1">Enter</kbd> to verify this answer
                 </span>
                 <BkButton type="submit" disabled={!question.trim() || loading}>
-                  {loading ? "Sending…" : "Compare ↗"}
+                  {loading ? "Sending…" : "Ask BETA ↗"}
                 </BkButton>
               </div>
             </div>

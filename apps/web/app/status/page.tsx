@@ -39,10 +39,10 @@ function toneFor(status: ServiceStatus): Tone {
   return "attention";
 }
 
-function pillLabel(status: ServiceStatus): string {
+function pillLabel(status: ServiceStatus, optional: boolean): string {
   switch (status) {
     case "ok":
-      return "Ready";
+      return optional ? "Reachable" : "Ready";
     case "unconfigured":
       return "Not configured";
     case "unreachable":
@@ -127,7 +127,7 @@ function ServiceCard({ entry }: { entry: ServiceEntry }) {
           <span
             className={`shrink-0 ${pillClasses(tone)}`}
           >
-            {pillLabel(entry.status)}
+            {pillLabel(entry.status, entry.optional)}
           </span>
         </div>
         <p className={`mt-4 text-sm font-medium ${toneText(tone)}`}>{entry.headline}</p>
@@ -262,11 +262,16 @@ export default function StatusPage() {
   }, []);
 
   useEffect(() => {
-    void poll();
+    // Defer the initial fetch so setState runs outside the synchronous effect
+    // body (React 19's set-state-in-effect rule).
+    const initial = window.setTimeout(() => void poll(), 0);
     const interval = window.setInterval(() => {
       void poll();
     }, REFRESH_MS);
-    return () => window.clearInterval(interval);
+    return () => {
+      window.clearTimeout(initial);
+      window.clearInterval(interval);
+    };
   }, [poll]);
 
   const overallTone: Tone = data?.overall === "ok" ? "ok" : "attention";
@@ -350,7 +355,7 @@ export default function StatusPage() {
             <StatusGroup
               eyebrow="Not required to run"
               title="Optional microservices"
-              description="Legacy Python fallbacks on ports 8001–8003. They are probed for information only — unreachable here does not mean the app is down."
+              description="Legacy Python fallbacks on ports 8001–8003, probed for information only. 'Reachable' means the health endpoint answered; any capability limit is shown in the card. These are never required for chat or compare."
               entries={data.microservices}
               columns="md:grid-cols-3"
             />

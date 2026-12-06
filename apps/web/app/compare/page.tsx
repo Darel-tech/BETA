@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState, useCallback, Suspense } from "react";
+import Image from "next/image";
 import { useSearchParams } from "next/navigation";
 import { BkNav } from "@/components/ui/BoldKit";
 
@@ -39,6 +40,7 @@ interface ModelResult {
   retrieval_error?: string | null;
   verification_status?: "pending" | "complete" | "error";
   mode?: "microservice" | "inprocess" | "unavailable";
+  fallback_notice?: string | null;
   evidenceItems?: Array<{ kind: string; statement: string; detail: string; supports: boolean }>;
   signalList?: Array<{ label: string; value?: number; detail: string; risk?: boolean }>;
   used_facts?: string[];
@@ -97,6 +99,7 @@ const stageLabels: Record<string, string> = {
   retrieval: "Evidence retrieval",
   grounded_correction: "Grounded correction",
   verification: "Answer verification",
+  verification_fallback: "Live verification fallback",
 };
 
 // BoldKit primitives use the shared global bk-* system with semantic color roles.
@@ -262,6 +265,7 @@ const detectorStageLabels: Record<string, string> = {
   grounded_correction: "5 · Grounded correction",
   gemma_sae_check: "2 · Gemma SAE probe",
   blackbox_resampling_nli: "2 · Black-box resample + NLI",
+  verification_fallback: "2 · Live verification fallback",
 };
 
 const detectorStatusMeta: Record<string, { icon: string; className: string }> = {
@@ -410,6 +414,11 @@ function ResultCard({ result }: { result: ModelResult }) {
       {result.verification_status === "error" && result.error && (
         <p role="alert" className="border-l-[3px] border-[var(--bk-risk)] pl-3 text-xs font-bold text-[var(--bk-risk-text)]">
           Verification failed: {result.error}
+        </p>
+      )}
+      {result.fallback_notice && (
+        <p role="status" className="border-l-[3px] border-[var(--bk-warning)] pl-3 text-xs font-bold text-[var(--bk-warning-text)]">
+          Live fallback: {result.fallback_notice}
         </p>
       )}
 
@@ -899,7 +908,7 @@ function CompareContent() {
             <div
               className="mx-auto mb-5 flex h-14 w-14 items-center justify-center overflow-hidden border-[3px] border-[var(--bk-line)] bg-white shadow-[4px_4px_0_0_var(--bk-shadow)]"
             >
-              <img
+              <Image
                 src="/beta-mark.png"
                 alt=""
                 width={56}

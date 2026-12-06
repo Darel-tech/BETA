@@ -1,12 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { dbGet, dbRun } from "@/lib/db";
-import {
-  hashPassword,
-  generateOTP,
-  hashOTP,
-  checkRateLimit,
-} from "@/lib/auth/utils";
-import { sendVerificationEmail } from "@/lib/auth/email";
+import { hashPassword, checkRateLimit } from "@/lib/auth/utils";
 import { getClientIp } from "@/lib/auth/middleware";
 import { logSystemEvent } from "@/lib/audit";
 
@@ -66,37 +60,14 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
 
   const passwordHash = await hashPassword(password);
   const result = await dbRun(
+    // Sign-up is self-service and immediate: no SMTP server is required for a
+    // user to start using the product. Administrators are seeded separately.
     `INSERT INTO users (username, email, password_hash, role, email_verified)
-     VALUES (?, ?, ?, 'user', 0)`,
+     VALUES (?, ?, ?, 'user', 1)`,
     [username.toLowerCase(), email.toLowerCase(), passwordHash]
   );
 
   const userId = result.lastID;
-
-  const otp = generateOTP();
-  const otpHash = await hashOTP(otp);
-  const expiresAt = new Date(Date.now() + 15 * 60 * 1000).toISOString();
-
-  await dbRun("DELETE FROM email_verifications WHERE user_id = ?", [userId]);
-  await dbRun(
-    `INSERT INTO email_verifications (user_id, code_hash, expires_at)
-     VALUES (?, ?, ?)`,
-    [userId, otpHash, expiresAt]
-  );
-
-  try {
-    await sendVerificationEmail(email, username, otp);
-  } catch (err) {
-    console.error("Email send failed:", err);
-    return NextResponse.json(
-      {
-        error:
-          "Account created but we could not send the verification email. " +
-          "Check your SMTP configuration in .env.local.",
-      },
-      { status: 500 }
-    );
-  }
 
   await logSystemEvent({
     level: "info",
@@ -107,7 +78,7 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
   });
 
   return NextResponse.json(
-    { message: "Account created. Check your email for the verification code.", userId },
+    { message: "Account created. You can sign in now.", userId },
     { status: 201 }
   );
 }

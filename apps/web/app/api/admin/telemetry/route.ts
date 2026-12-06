@@ -2,6 +2,46 @@ import { NextRequest, NextResponse } from "next/server";
 import { requireAdmin } from "@/lib/auth/middleware";
 import { dbAll, dbRun, dbGet } from "@/lib/db";
 import { logSystemEvent } from "@/lib/audit";
+import { invalidateRateLimitConfig } from "@/lib/rate-limit";
+
+async function tokenTelemetry() {
+  const totals = await dbGet<{
+    calls: number;
+    input_tokens: number;
+    output_tokens: number;
+  }>(
+    `SELECT COUNT(*) as calls,
+            COALESCE(SUM(input_tokens), 0) as input_tokens,
+            COALESCE(SUM(output_tokens), 0) as output_tokens
+     FROM token_usage`
+  );
+  const byModel = await dbAll(
+    `SELECT model,
+            COUNT(*) as calls,
+            COALESCE(SUM(input_tokens), 0) as input_tokens,
+            COALESCE(SUM(output_tokens), 0) as output_tokens
+     FROM token_usage
+     GROUP BY model
+     ORDER BY calls DESC
+     LIMIT 20`
+  );
+  const recent = await dbAll(
+    `SELECT t.*, u.username
+     FROM token_usage t
+     LEFT JOIN users u ON t.user_id = u.id
+     ORDER BY t.created_at DESC
+     LIMIT 20`
+  );
+  return {
+    totals: {
+      calls: totals?.calls ?? 0,
+      input_tokens: totals?.input_tokens ?? 0,
+      output_tokens: totals?.output_tokens ?? 0,
+    },
+    byModel,
+    recent,
+  };
+}
 
 export async function GET(req: NextRequest): Promise<NextResponse> {
   const auth = await requireAdmin(req);
@@ -43,6 +83,10 @@ export async function GET(req: NextRequest): Promise<NextResponse> {
       return NextResponse.json({ configs, activeBlocks });
     }
 
+    if (type === "tokens") {
+      return NextResponse.json(await tokenTelemetry());
+    }
+
     // Default: Overview Stats
     const totalQueries = (await dbGet<{ count: number }>("SELECT COUNT(*) as count FROM query_logs"))?.count ?? 0;
     const hallucinations = (await dbGet<{ count: number }>(
@@ -52,6 +96,7 @@ export async function GET(req: NextRequest): Promise<NextResponse> {
     const securityAlerts = (await dbGet<{ count: number }>(
       "SELECT COUNT(*) as count FROM system_logs WHERE level = 'security' OR level = 'error'"
     ))?.count ?? 0;
+    const tokenUsage = await tokenTelemetry();
 
     const recentQueries = await dbAll("SELECT * FROM query_logs ORDER BY created_at DESC LIMIT 5");
     const recentLogs = await dbAll("SELECT * FROM system_logs ORDER BY created_at DESC LIMIT 5");
@@ -62,7 +107,11 @@ export async function GET(req: NextRequest): Promise<NextResponse> {
         hallucinations,
         totalLogs,
         securityAlerts,
+        tokenCalls: tokenUsage.totals.calls,
+        inputTokens: tokenUsage.totals.input_tokens,
+        outputTokens: tokenUsage.totals.output_tokens,
       },
+      tokenByModel: tokenUsage.byModel,
       recentQueries,
       recentLogs,
     });
@@ -79,17 +128,28 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
   try {
     const body = await req.json();
     const { action, max_attempts, window_seconds } = body;
+    const attempts = Number(max_attempts);
+    const windowSeconds = Number(window_seconds);
 
-    if (!action || !max_attempts || !window_seconds) {
-      return NextResponse.json({ error: "Missing required fields" }, { status: 400 });
+    if (typeof action !== "string" || !Number.isFinite(attempts) || !Number.isFinite(windowSeconds)) {
+      return NextResponse.json({ error: "Missing or invalid rate-limit fields" }, { status: 400 });
+    }
+    if (!Number.isInteger(attempts) || attempts < 1 || attempts > 1000) {
+      return NextResponse.json({ error: "Requests must be between 1 and 1000" }, { status: 400 });
+    }
+    if (!Number.isInteger(windowSeconds) || windowSeconds < 10 || windowSeconds > 86400) {
+      return NextResponse.json({ error: "Window must be between 10 and 86400 seconds" }, { status: 400 });
     }
 
     await dbRun(
       `UPDATE rate_limit_configs 
        SET max_attempts = ?, window_seconds = ? 
        WHERE action = ?`,
-      [Number(max_attempts), Number(window_seconds), action]
+      [attempts, windowSeconds, action]
     );
+
+    // Apply the new policy on the next request instead of waiting for the cache.
+    invalidateRateLimitConfig();
 
     await logSystemEvent({
       level: "info",

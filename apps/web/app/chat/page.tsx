@@ -372,18 +372,31 @@ export default function ChatPage() {
   const [activeStages, setActiveStages] = useState<StageItem[]>(INITIAL_STAGES);
   const threadRef = useRef<HTMLDivElement | null>(null);
 
+  // Landing page prompts arrive as ?q=. Start them once, after chat storage is ready.
+  const [queuedPrompt] = useState(() => {
+    if (typeof window === "undefined") return "";
+    return new URLSearchParams(window.location.search).get("q")?.trim().slice(0, 4000) ?? "";
+  });
+  const autoRunStarted = useRef(false);
+  const autoRunButtonRef = useRef<HTMLButtonElement | null>(null);
+
   useEffect(() => {
-    const loaded = loadConversations();
-    if (loaded.length) {
-      setConversations(loaded);
-      const storedId = localStorage.getItem(ACTIVE_KEY);
-      setActiveId(storedId && loaded.some((item) => item.id === storedId) ? storedId : loaded[0].id);
-    } else {
-      const created = createConversation();
-      setConversations([created]);
-      setActiveId(created.id);
-    }
-    setHydrated(true);
+    // Defer storage initialization so state updates happen outside the
+    // synchronous effect body (React 19 set-state-in-effect rule).
+    const timer = window.setTimeout(() => {
+      const loaded = loadConversations();
+      if (loaded.length) {
+        setConversations(loaded);
+        const storedId = localStorage.getItem(ACTIVE_KEY);
+        setActiveId(storedId && loaded.some((item) => item.id === storedId) ? storedId : loaded[0].id);
+      } else {
+        const created = createConversation();
+        setConversations([created]);
+        setActiveId(created.id);
+      }
+      setHydrated(true);
+    }, 0);
+    return () => window.clearTimeout(timer);
   }, []);
 
   useEffect(() => {
@@ -408,8 +421,16 @@ export default function ChatPage() {
     () => conversations.find((conversation) => conversation.id === activeId) ?? conversations[0],
     [conversations, activeId]
   );
-  const messages = activeConversation?.messages ?? [];
+  const messages = useMemo(() => activeConversation?.messages ?? [], [activeConversation?.messages]);
   const contextTurnCount = messages.filter((message) => !message.id.startsWith("welcome")).length;
+
+  useEffect(() => {
+    if (!hydrated || !activeConversation?.id || !queuedPrompt || autoRunStarted.current) return;
+    autoRunStarted.current = true;
+    window.history.replaceState({}, "", window.location.pathname);
+    // Route through the normal submit handler so the same live pipeline runs.
+    autoRunButtonRef.current?.click();
+  }, [hydrated, activeConversation?.id, queuedPrompt]);
 
   useEffect(() => {
     const element = threadRef.current;
@@ -1041,6 +1062,15 @@ export default function ChatPage() {
             </div>
           )}
         </div>
+
+        <button
+          ref={autoRunButtonRef}
+          type="button"
+          className="hidden"
+          tabIndex={-1}
+          aria-hidden="true"
+          onClick={() => void runQuery(queuedPrompt)}
+        />
 
         <div className={styles.composer}>
           <div className={styles.examples}>

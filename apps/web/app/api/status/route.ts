@@ -7,8 +7,15 @@
  *   3. Python microservices on 8001/8002/8003 — optional fallbacks, probed for
  *      information but never used to mark the application unhealthy.
  *
+ * A microservice card is "reachable" when its health endpoint answers with a
+ * successful HTTP status. A 200 response that reports limited capability is
+ * still reachable; the capability limit is described in the card detail. This
+ * avoids a false "down" signal while remaining honest about what is available.
+ *
  * Key values are never read into the response; only booleans are exposed.
  */
+
+import { configuredCredential, hasConfiguredCredential } from "@/lib/env";
 
 type ServiceStatus = "ok" | "degraded" | "unreachable" | "unconfigured";
 
@@ -62,7 +69,7 @@ const MICROSERVICES = [
 ] as const;
 
 function hasCredential(name: string): boolean {
-  return Boolean((process.env[name] ?? "").trim());
+  return hasConfiguredCredential(name);
 }
 
 function endpointFor(urlFromEnv: string | undefined, port: number) {
@@ -110,18 +117,24 @@ async function probeMicroservice(
       body && typeof body === "object" && typeof (body as Record<string, unknown>).status === "string"
         ? String((body as Record<string, unknown>).status).toLowerCase()
         : null;
-    const healthy =
-      response.ok && (reported === null || ["ok", "healthy", "up"].includes(reported));
+    const reachable = response.ok;
+    const fullCapability = reported === null || ["ok", "healthy", "up"].includes(reported);
 
     return {
       name: service.name,
       label: service.label,
       group: "microservice",
-      status: healthy ? "ok" : "degraded",
-      headline: healthy ? "Reachable" : `Reported ${reported ?? `HTTP ${response.status}`}`,
-      detail: healthy
-        ? "Optional fallback is online and can be selected when a check asks for it."
-        : "Optional fallback responded but is not healthy. Checks still run through the in-process firewall.",
+      status: reachable ? "ok" : "degraded",
+      headline: reachable
+        ? fullCapability
+          ? "Reachable"
+          : "Reachable · limited capability"
+        : `Reported ${reported ?? `HTTP ${response.status}`}`,
+      detail: reachable
+        ? fullCapability
+          ? "Optional fallback is online and can be selected when a check asks for it."
+          : "The service answered, but one optional capability is not loaded. Checks that need it use the live in-process fallback instead."
+        : "Optional fallback answered with an error. Checks still run through the live in-process firewall.",
       meta,
       optional: true,
       port: service.port,
@@ -136,7 +149,7 @@ export async function GET() {
   const groq = hasCredential("GROQ_API_KEY");
   const openrouter = hasCredential("OPENROUTER_API_KEY");
   const anyProvider = groq || openrouter;
-  const internalKey = (process.env.INTERNAL_API_KEY ?? "").trim();
+  const internalKey = configuredCredential("INTERNAL_API_KEY");
 
   const primary = groq ? "Groq" : openrouter ? "OpenRouter" : "none";
   const fallback = groq && openrouter ? "OpenRouter" : "none";

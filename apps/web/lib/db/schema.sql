@@ -35,6 +35,16 @@ CREATE TABLE IF NOT EXISTS password_resets (
   created_at  TEXT    NOT NULL DEFAULT (datetime('now'))
 );
 
+-- ── Token usage (what the admin console reports) ──────────────────────────────
+CREATE TABLE IF NOT EXISTS token_usage (
+  id            INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id       INTEGER,
+  model         TEXT    NOT NULL,
+  input_tokens  INTEGER NOT NULL DEFAULT 0,
+  output_tokens INTEGER NOT NULL DEFAULT 0,
+  created_at    TEXT    NOT NULL DEFAULT (datetime('now'))
+);
+
 -- ── Rate limiting ─────────────────────────────────────────────────────────────
 CREATE TABLE IF NOT EXISTS rate_limits (
   id          INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -92,6 +102,7 @@ CREATE TABLE IF NOT EXISTS query_logs (
 
 -- Default Rate Limit Settings
 INSERT OR IGNORE INTO rate_limit_configs (action, max_attempts, window_seconds, description) VALUES
+  ('api', 6, 300, 'Product API requests per IP (token bucket)'),
   ('login', 5, 300, 'User and admin login attempts per 5 minutes'),
   ('otp_send', 3, 600, 'Email verification OTP requests per 10 minutes'),
   ('otp_verify', 10, 300, 'OTP submission validation checks per 5 minutes'),
@@ -105,5 +116,6 @@ CREATE INDEX IF NOT EXISTS idx_ev_user           ON email_verifications(user_id)
 CREATE INDEX IF NOT EXISTS idx_pr_user           ON password_resets(user_id);
 CREATE INDEX IF NOT EXISTS idx_sessions_hash     ON sessions(token_hash);
 CREATE INDEX IF NOT EXISTS idx_rl_key            ON rate_limits(key, action);
+CREATE INDEX IF NOT EXISTS idx_token_usage_date  ON token_usage(created_at);
 CREATE INDEX IF NOT EXISTS idx_sys_logs_cat      ON system_logs(category, created_at);
 CREATE INDEX IF NOT EXISTS idx_query_logs_verdict ON query_logs(verdict, created_at);

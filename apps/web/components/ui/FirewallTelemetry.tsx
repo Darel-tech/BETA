@@ -97,27 +97,36 @@ export function FirewallTelemetry({
             <div className="border-t-[2px] border-[var(--bk-line)] pt-2">
               <div className="bk-label mb-1.5">MEASURED SIGNALS</div>
               <dl className="space-y-1">
-                {signalList.map((signal) => (
-                  <div key={signal.label} className="flex items-start justify-between gap-2 text-[11px]">
-                    <dt
-                      className={signal.risk ? "font-bold text-[var(--bk-risk-text)]" : "text-[var(--bk-ink)]"}
-                    >
-                      {signal.risk ? "▲" : "·"} {signal.label}
-                    </dt>
-                    <dd className="text-right font-mono text-[var(--bk-muted)]">
-                      {signal.value != null && (
-                        <span className="mr-1">
-                          {typeof signal.value === "number" && signal.value < 1
-                            ? signal.value.toFixed(2)
-                            : signal.value}
-                        </span>
-                      )}
-                      <span className="mt-0.5 block font-sans text-[10px] text-[var(--bk-muted)]">
-                        {signal.detail}
+                              {signalList.map((signal) => {
+                const isPercent = signal.label === "Resample consistency" || signal.label === "Confidence score";
+                const displayValue =
+                  signal.value == null
+                    ? null
+                    : isPercent
+                      ? `${Number(signal.value).toFixed(1)}%`
+                      : typeof signal.value === "number" && signal.value <= 1 && !Number.isInteger(signal.value)
+                        ? Number(signal.value).toFixed(2)
+                        : String(signal.value);
+                return (
+                <div key={signal.label} className="flex items-start justify-between gap-2 text-[11px]">
+                  <dt
+                    className={signal.risk ? "font-bold text-[var(--bk-risk-text)]" : "text-[var(--bk-ink)]"}
+                  >
+                    {signal.risk ? "!" : "•"} {signal.label}
+                  </dt>
+                  <dd className="text-right font-mono text-[var(--bk-muted)]">
+                    {displayValue != null && (
+                      <span className="mr-1 font-bold text-[var(--bk-ink)]">
+                        {displayValue}
                       </span>
-                    </dd>
-                  </div>
-                ))}
+                    )}
+                    <span className="mt-0.5 block font-sans text-[10px] text-[var(--bk-muted)]">
+                      {signal.detail}
+                    </span>
+                  </dd>
+                </div>
+                );
+              })}
               </dl>
             </div>
           )}

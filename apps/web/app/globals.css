@@ -328,6 +328,24 @@ body {
   --bk-insight: #7f56d9;
   --bk-insight-soft: #eee7ff;
   --bk-insight-text: #4c2a99;
+
+  /* Compatibility aliases for the auth/admin screens: keep every screen on
+     the same BoldKit palette instead of undefined blue-glass variables. */
+  --bg: var(--bk-bg);
+  --text: var(--bk-ink);
+  --text-muted: var(--bk-muted);
+  --border: var(--bk-line);
+  --border-subtle: var(--bk-line);
+  --brand-500: var(--bk-brand-text);
+  --brand-grad: var(--bk-brand);
+  --shadow-1: 4px 4px 0 var(--bk-shadow);
+  --shadow-2: 6px 6px 0 var(--bk-shadow);
+  --shadow-glow: 0 0 0 transparent;
+  --inset: none;
+  --glass-blur: 0px;
+  --r-lg: 0px;
+  --r-sm: 0px;
+  --ease: cubic-bezier(0.2, 0.8, 0.2, 1);
 }
 
 @layer components {

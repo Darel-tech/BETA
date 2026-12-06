@@ -601,7 +601,9 @@ export default function RunMetricsPanel() {
   }, []);
 
   useEffect(() => {
-    load();
+    // Read the external store after the effect body so state updates do not
+    // trigger a cascading render during commit.
+    queueMicrotask(load);
 
     const onStorage = (event: StorageEvent) => {
       if (event.key === STORAGE_KEY || event.key === null) load();

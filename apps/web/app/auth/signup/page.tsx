@@ -41,7 +41,12 @@ function PasswordStrength({ password }: { password: string }) {
     { label: "Special character", ok: /[^a-zA-Z0-9]/.test(password) },
   ];
   const score = checks.filter((c) => c.ok).length;
-  const colors = ["#E5484D", "#F5A524", "#2F6BFF", "#17B26A"];
+  const colors = [
+    "var(--bk-risk-text)",
+    "var(--bk-warning-text)",
+    "var(--bk-brand-text)",
+    "var(--bk-success-text)",
+  ];
   const labels = ["Weak", "Fair", "Good", "Strong"];
 
   if (!password) return null;
@@ -56,14 +61,14 @@ function PasswordStrength({ password }: { password: string }) {
               height: 3,
               flex: 1,
               borderRadius: 99,
-              background: i < score ? colors[score - 1] : "var(--border)",
+              background: i < score ? colors[score - 1] : "var(--bk-line)",
               transition: "background 0.3s",
             }}
           />
         ))}
       </div>
       <div style={{ display: "flex", justifyContent: "space-between" }}>
-        <span style={{ fontSize: 11, color: score > 0 ? colors[score - 1] : "var(--text-muted)" }}>
+        <span style={{ fontSize: 11, color: score > 0 ? colors[score - 1] : "var(--bk-muted)" }}>
           {score > 0 ? labels[score - 1] : ""}
         </span>
         <div style={{ display: "flex", gap: 8 }}>
@@ -72,7 +77,7 @@ function PasswordStrength({ password }: { password: string }) {
               key={c.label}
               style={{
                 fontSize: 10,
-                color: c.ok ? "#17B26A" : "var(--text-muted)",
+                color: c.ok ? "var(--bk-success-text)" : "var(--bk-muted)",
                 display: "flex",
                 alignItems: "center",
                 gap: 2,
@@ -105,6 +110,7 @@ export default function SignupPage() {
   const setField = (key: string, value: string) => {
     setForm((f) => ({ ...f, [key]: value }));
     setFieldErrors((e) => ({ ...e, [key]: "" }));
+    if (key === "username") setUsernameStatus("idle");
   };
 
   // ── Real-time username check ────────────────────────────────────────────────
@@ -121,7 +127,7 @@ export default function SignupPage() {
   }, []);
 
   useEffect(() => {
-    if (!form.username) { setUsernameStatus("idle"); return; }
+    if (form.username.length < 3) return;
     const t = setTimeout(() => checkUsername(form.username), 500);
     return () => clearTimeout(t);
   }, [form.username, checkUsername]);
@@ -166,7 +172,7 @@ export default function SignupPage() {
         return;
       }
 
-      router.push(`/auth/verify-email?userId=${data.userId}`);
+      router.push("/auth/login?registered=1");
     } catch {
       setError("Network error. Please try again.");
     } finally {
@@ -180,8 +186,8 @@ export default function SignupPage() {
     usernameStatus === "taken" ? "✗ Taken" : "";
 
   const usernameHintColor =
-    usernameStatus === "available" ? "#17B26A" :
-    usernameStatus === "taken" ? "#E5484D" : "var(--text-muted)";
+    usernameStatus === "available" ? "var(--bk-success-text)" :
+    usernameStatus === "taken" ? "var(--bk-risk-text)" : "var(--bk-muted)";
 
   return (
     <AuthBackground>
@@ -191,7 +197,7 @@ export default function SignupPage() {
           style={{
             fontSize: 22,
             fontWeight: 800,
-            color: "var(--text)",
+            color: "var(--bk-ink)",
             textAlign: "center",
             margin: "0 0 4px",
           }}
@@ -201,7 +207,7 @@ export default function SignupPage() {
         <p
           style={{
             fontSize: 13,
-            color: "var(--text-muted)",
+            color: "var(--bk-muted)",
             textAlign: "center",
             marginBottom: 24,
           }}
@@ -281,14 +287,14 @@ export default function SignupPage() {
           style={{
             textAlign: "center",
             fontSize: 13,
-            color: "var(--text-muted)",
+            color: "var(--bk-muted)",
             marginTop: 20,
           }}
         >
           Already have an account?{" "}
           <Link
             href="/auth/login"
-            style={{ color: "var(--brand-500)", fontWeight: 600, textDecoration: "none" }}
+            style={{ color: "var(--bk-brand-text)", fontWeight: 600, textDecoration: "none" }}
           >
             Sign In
           </Link>

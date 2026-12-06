@@ -1,10 +1,11 @@
-import { LLMProvider, ProviderStatus, GenerateOptions, GenerateResult } from "../types";
+import { hasConfiguredCredential } from "@/lib/env";
+import { LLMProvider, ProviderStatus, GenerateResult } from "../types";
 
 export class DisabledOpenAIProvider implements LLMProvider {
   name = "OpenAI";
 
   isConfigured(): boolean {
-    return Boolean((process.env.OPENAI_API_KEY ?? "").trim());
+    return hasConfiguredCredential("OPENAI_API_KEY");
   }
 
   getStatus(): ProviderStatus {
@@ -17,7 +18,7 @@ export class DisabledOpenAIProvider implements LLMProvider {
     };
   }
 
-  async generate(_prompt: string, _options?: GenerateOptions): Promise<GenerateResult> {
+  async generate(): Promise<GenerateResult> {
     throw new Error("OpenAI is disabled or not configured. Free providers (Groq / OpenRouter) are active.");
   }
 }
@@ -26,7 +27,7 @@ export class DisabledAnthropicProvider implements LLMProvider {
   name = "Anthropic";
 
   isConfigured(): boolean {
-    return Boolean((process.env.ANTHROPIC_API_KEY ?? "").trim());
+    return hasConfiguredCredential("ANTHROPIC_API_KEY");
   }
 
   getStatus(): ProviderStatus {
@@ -39,7 +40,7 @@ export class DisabledAnthropicProvider implements LLMProvider {
     };
   }
 
-  async generate(_prompt: string, _options?: GenerateOptions): Promise<GenerateResult> {
+  async generate(): Promise<GenerateResult> {
     throw new Error("Anthropic is disabled or not configured. Free providers (Groq / OpenRouter) are active.");
   }
 }

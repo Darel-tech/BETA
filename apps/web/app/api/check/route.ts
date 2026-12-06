@@ -2,19 +2,24 @@
  * POST /api/check
  *
  * Single-answer verification router.
- * - When the configured detector microservice is reachable, forward to it.
- * - Otherwise run the REAL in-process LLM-backed detector (resampling + NLI
- *   entailment + knowledge grounding + grounded correction). Never fake a
- *   verdict, never return a stub "trustworthy" result.
+ * - When the configured detector microservice is healthy, forward to it.
+ * - If it is missing, unhealthy, or fails mid-request, run the REAL in-process
+ *   LLM-backed detector (resampling + NLI entailment + knowledge grounding +
+ *   grounded correction). Never fake a verdict, never return a stub
+ *   "trustworthy" result.
  * - Entity extraction, retrieval, correction and retrying are automatic.
- * - Every response declares `mode` so the UI can label the pipeline honestly.
+ * - Every response declares `mode` and any `fallback_notice` so the UI can be
+ *   honest about which pipeline produced the verdict.
  */
 
 import { after, NextResponse, NextRequest } from "next/server";
+import { configuredCredential } from "@/lib/env";
 import { logCheckRun } from "@/lib/telemetry";
 import { verifyGenerationUsageProof } from "@/lib/telemetry/usage-proof";
+import { safeErrorMessage } from "@/lib/llm/resilient";
 import { getSession } from "@/lib/auth/middleware";
 import { logQueryCheck } from "@/lib/audit";
+import { consumeApiToken, rateLimitResponse } from "@/lib/rate-limit";
 import {
   activeDetector,
   isPromptEcho,
@@ -27,7 +32,7 @@ import {
 const INTERPRETABILITY_URL = process.env.INTERPRETABILITY_SERVICE_URL ?? "";
 const BLACKBOX_URL = process.env.BLACKBOX_SERVICE_URL ?? "";
 const RETRIEVAL_URL = process.env.RETRIEVAL_SERVICE_URL ?? "";
-const INTERNAL_API_KEY = process.env.INTERNAL_API_KEY ?? "";
+const INTERNAL_API_KEY = configuredCredential("INTERNAL_API_KEY");
 const REQUEST_TIMEOUT_MS = 15_000;
 const RETRY_DELAY_MS = 800;
 
@@ -59,7 +64,84 @@ function tokenCount(value: unknown): number | null {
   return Number.isSafeInteger(value) && (value as number) >= 0 ? (value as number) : null;
 }
 
+async function runInProcessCheck(options: {
+  question: string;
+  text: string;
+  source: string;
+  generationDetails: Record<string, number | string>;
+  requestStartedAt: number;
+  userId?: number | null;
+  fallbackReason?: string | null;
+}): Promise<NextResponse> {
+  const { question, text, source, generationDetails, requestStartedAt, userId = null, fallbackReason = null } = options;
+
+  try {
+    const result: CheckResult = await runFirewallCheck({
+      question,
+      answer: text,
+      source,
+    });
+    const signals = {
+      ...result.signals,
+      ...generationDetails,
+      pipeline_mode: "inprocess_llm_nli",
+      ...(fallbackReason ? { verification_fallback: fallbackReason } : {}),
+    };
+    const response = {
+      ...result,
+      reference_fact_details: result.reference_fact_details,
+      used_fact_details: result.used_fact_details,
+      signals,
+      latency_ms: Date.now() - requestStartedAt,
+      retrieval_error: RETRIEVAL_URL && !(await serviceReachable(RETRIEVAL_URL))
+        ? "Knowledge microservice offline — used local reference premises."
+        : null,
+      fallback_notice: fallbackReason,
+      serviceStages: result.stages,
+    };
+    after(() => logCheckRun({
+      source,
+      verdict: result.verdict,
+      confidence: result.confidence,
+      latencyMs: Date.now() - requestStartedAt,
+      stages: result.stages,
+    }));
+    await logQueryCheck({
+      userId,
+      question,
+      sourceModel: source,
+      verdict: result.verdict,
+      confidence: result.confidence,
+      evidenceCount: (result.evidence ?? []).length,
+      latencyMs: Date.now() - requestStartedAt,
+      wasCorrected: result.verdict !== "trustworthy" && !!result.corrected_answer,
+      correctedAnswer: result.corrected_answer,
+    });
+    return NextResponse.json(response);
+  } catch (err) {
+    const message = safeErrorMessage(err);
+    after(() => logCheckRun({
+      source,
+      verdict: null,
+      confidence: null,
+      latencyMs: Date.now() - requestStartedAt,
+      stages: [{
+        name: "firewall",
+        status: "unavailable",
+        details: { error: message, ...(fallbackReason ? { fallback: fallbackReason } : {}) },
+      }],
+    }));
+    return NextResponse.json(
+      { error: "verification_error", message },
+      { status: 500 }
+    );
+  }
+}
+
 export async function POST(request: NextRequest) {
+  const rate = await consumeApiToken(request);
+  if (!rate.allowed) return rateLimitResponse(rate);
+
   const session = await getSession(request);
   const requestStartedAt = Date.now();
   let body: unknown;
@@ -101,66 +183,19 @@ export async function POST(request: NextRequest) {
 
   const mode = await activeDetector(source);
 
-  // ── Real in-process firewall (microservices unavailable) ────────────────────
+  // ── Real in-process firewall (microservices unavailable or failed) ──────────
   if (mode === "inprocess") {
-    try {
-      const result: CheckResult = await runFirewallCheck({
-        question: String(question),
-        answer: text,
-        source,
-      });
-      const signals = {
-        ...result.signals,
-        ...generationDetails,
-        pipeline_mode: "inprocess_llm_nli",
-      };
-      const response = {
-        ...result,
-        reference_fact_details: result.reference_fact_details,
-        used_fact_details: result.used_fact_details,
-        signals,
-        latency_ms: Date.now() - requestStartedAt,
-        retrieval_error: RETRIEVAL_URL && !(await serviceReachable(RETRIEVAL_URL))
-          ? "Knowledge microservice offline — used local reference premises."
-          : null,
-        serviceStages: result.stages,
-      };
-      after(() => logCheckRun({
-        source,
-        verdict: result.verdict,
-        confidence: result.confidence,
-        latencyMs: Date.now() - requestStartedAt,
-        stages: result.stages,
-      }));
-      await logQueryCheck({
-        userId: session ? Number(session.sub) : null,
-        question: String(question),
-        sourceModel: source,
-        verdict: result.verdict,
-        confidence: result.confidence,
-        evidenceCount: (result.evidence ?? []).length,
-        latencyMs: Date.now() - requestStartedAt,
-        wasCorrected: result.verdict !== "trustworthy" && !!result.corrected_answer,
-        correctedAnswer: result.corrected_answer,
-      });
-      return NextResponse.json(response);
-    } catch (err) {
-      const message = err instanceof Error ? err.message : "Verification failed.";
-      after(() => logCheckRun({
-        source,
-        verdict: null,
-        confidence: null,
-        latencyMs: Date.now() - requestStartedAt,
-        stages: [{ name: "firewall", status: "unavailable", details: { error: message } }],
-      }));
-      return NextResponse.json(
-        { error: "verification_error", message },
-        { status: 500 }
-      );
-    }
+    return runInProcessCheck({
+      question: String(question),
+      text,
+      source,
+      generationDetails,
+      requestStartedAt,
+      userId: session ? Number(session.sub) : null,
+    });
   }
 
-  // ── Original microservice path (kept for when services are deployed) ────────
+  // ── Detector microservice, with a real in-process fallback ──────────────────
   const detectorUrl = source === "local-gemma" ? INTERPRETABILITY_URL : BLACKBOX_URL;
   const detectorStage = source === "local-gemma" ? "gemma_sae_check" : "blackbox_resampling_nli";
 
@@ -178,15 +213,25 @@ export async function POST(request: NextRequest) {
     }));
   };
 
+  const fallbackToInProcess = (reason: string, statusCode?: number) => {
+    logUnavailable(detectorStage, statusCode);
+    return runInProcessCheck({
+      question: String(question),
+      text,
+      source,
+      generationDetails,
+      requestStartedAt,
+      userId: session ? Number(session.sub) : null,
+      fallbackReason: reason,
+    });
+  };
+
   if (!detectorUrl) {
-    logUnavailable(detectorStage);
-    return NextResponse.json(
-      { error: "service_unavailable", message: "Detector is not configured." },
-      { status: 503 }
-    );
+    return fallbackToInProcess("Detector is not configured.");
   }
 
   let detectorRes: Response;
+  let detectorData: Record<string, unknown>;
   try {
     detectorRes = await fetchWithRetry(`${detectorUrl.replace(/\/$/, "")}/v1/check`, {
       method: "POST",
@@ -197,23 +242,17 @@ export async function POST(request: NextRequest) {
         question: String(question) || undefined,
       }),
     });
-  } catch {
-    logUnavailable(detectorStage);
-    return NextResponse.json(
-      { error: "service_unavailable", message: "Detector is unreachable." },
-      { status: 503 }
-    );
-  }
-  if (!detectorRes.ok) {
-    logUnavailable(detectorStage, detectorRes.status);
-    const errBody = await detectorRes.json().catch(() => ({}));
-    return NextResponse.json(
-      { error: "detector_error", message: errBody?.detail ?? "Detector error." },
-      { status: detectorRes.status }
-    );
+    if (!detectorRes.ok) {
+      const errBody = await detectorRes.json().catch(() => ({})) as Record<string, unknown>;
+      const detail = errBody?.detail;
+      const reason = typeof detail === "string" && detail ? detail : `HTTP ${detectorRes.status}`;
+      return fallbackToInProcess(`Detector service unavailable: ${safeErrorMessage(reason)}`, detectorRes.status);
+    }
+    detectorData = await detectorRes.json() as Record<string, unknown>;
+  } catch (err) {
+    return fallbackToInProcess(`Detector service unavailable: ${safeErrorMessage(err)}`);
   }
 
-  const detectorData = await detectorRes.json();
   const verdict = detectorData.verdict as CheckResult["verdict"];
   const extraFacts = RETRIEVAL_URL && verdict !== "trustworthy" && await serviceReachable(RETRIEVAL_URL)
     ? await fetch(`${RETRIEVAL_URL.replace(/\/$/, "")}/retrieve`, {
@@ -233,7 +272,7 @@ export async function POST(request: NextRequest) {
 
   let correctedAnswer: string | null = null;
   if (facts.length && verdict !== "trustworthy" && RETRIEVAL_URL) {
-    correctedAnswer = await fetch(`${RETRIEVAL_URL.replace(/\/$/, "")}/correct`, {
+    const correctionRes = await fetch(`${RETRIEVAL_URL.replace(/\/$/, "")}/correct`, {
       method: "POST",
       headers: serviceHeaders(),
       body: JSON.stringify({
@@ -242,11 +281,17 @@ export async function POST(request: NextRequest) {
         facts,
       }),
       signal: AbortSignal.timeout(10_000),
-    }).then((res) => res.ok ? res.json().catch(() => ({})) : {}).then((data: Record<string, unknown>) =>
-      typeof data.corrected_answer === "string" ? data.corrected_answer : null
-    ).catch(() => null);
+    }).catch(() => null);
+    const correctionData = correctionRes?.ok
+      ? await correctionRes.json().catch(() => ({})) as Record<string, unknown>
+      : {};
+    correctedAnswer = typeof correctionData?.corrected_answer === "string" ? correctionData.corrected_answer : null;
   }
 
+  const detectorSignals = detectorData.signals && typeof detectorData.signals === "object"
+    ? detectorData.signals as Record<string, unknown>
+    : {};
+  const confidence = typeof detectorData.confidence === "number" ? detectorData.confidence : null;
   const stages = [
     { name: detectorStage, status: "completed" as const, latency_ms: detectorData.latency_ms },
     { name: "retrieval", status: facts.length ? ("completed" as const) : ("skipped" as const), details: { facts_found: facts.length } },
@@ -255,7 +300,7 @@ export async function POST(request: NextRequest) {
   after(() => logCheckRun({
     source,
     verdict,
-    confidence: detectorData.confidence,
+    confidence,
     latencyMs: Date.now() - requestStartedAt,
     stages,
   }));
@@ -265,7 +310,7 @@ export async function POST(request: NextRequest) {
     question: String(question),
     sourceModel: source,
     verdict,
-    confidence: detectorData.confidence,
+    confidence: typeof detectorData.confidence === "number" ? detectorData.confidence : null,
     evidenceCount: evidence.length,
     latencyMs: Date.now() - requestStartedAt,
     wasCorrected: verdict !== "trustworthy" && !!correctedAnswer,
@@ -274,11 +319,11 @@ export async function POST(request: NextRequest) {
 
   return NextResponse.json({
     verdict,
-    confidence: detectorData.confidence,
+    confidence,
     evidence,
     evidenceItems: [],
     signalList: [],
-    signals: { ...(detectorData.signals ?? {}), ...generationDetails, pipeline_mode: "microservice" },
+    signals: { ...detectorSignals, ...generationDetails, pipeline_mode: "microservice" },
     entities: detectorData.entities ?? [],
     retrieved_facts: facts,
     corrected_answer: correctedAnswer,
@@ -287,6 +332,7 @@ export async function POST(request: NextRequest) {
     referenceFacts: facts,
     reference_fact_details: factDetails,
     retrieval_error: null,
+    fallback_notice: null,
     stages,
     latency_ms: Date.now() - requestStartedAt,
     mode: "microservice",
