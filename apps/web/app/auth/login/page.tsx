@@ -9,23 +9,7 @@ import { useAuth } from "@/lib/auth/context";
 
 function AuthBackground({ children }: { children: React.ReactNode }) {
   return (
-    <main
-      className="min-h-screen flex items-center justify-center p-4"
-      style={{ background: "var(--bg)" }}
-    >
-      {/* Decorative circles matching the reference image */}
-      <div
-        className="fixed top-[-80px] left-[-80px] w-[280px] h-[280px] rounded-full pointer-events-none"
-        style={{ background: "rgba(47,107,255,0.10)", filter: "blur(40px)" }}
-      />
-      <div
-        className="fixed bottom-[-60px] right-[-60px] w-[220px] h-[220px] rounded-full pointer-events-none"
-        style={{ background: "rgba(47,107,255,0.08)", filter: "blur(50px)" }}
-      />
-      <div
-        className="fixed top-[40%] right-[-30px] w-[160px] h-[160px] rounded-full pointer-events-none"
-        style={{ background: "rgba(91,140,255,0.07)", filter: "blur(30px)" }}
-      />
+    <main className="bk-app flex min-h-screen items-center justify-center p-4">
       {children}
     </main>
   );
@@ -34,15 +18,8 @@ function AuthBackground({ children }: { children: React.ReactNode }) {
 function AuthCard({ children }: { children: React.ReactNode }) {
   return (
     <div
-      className="relative w-full max-w-sm"
-      style={{
-        background: "rgba(255,255,255,0.80)",
-        backdropFilter: "blur(var(--glass-blur))",
-        borderRadius: "var(--r-lg)",
-        boxShadow: "var(--shadow-2)",
-        border: "1px solid var(--border)",
-        padding: "32px 28px",
-      }}
+      className="bk-card bk-frame bk-card--brand relative w-full max-w-sm"
+      style={{ padding: "32px 28px" }}
     >
       {children}
     </div>
@@ -51,41 +28,15 @@ function AuthCard({ children }: { children: React.ReactNode }) {
 
 function BrandLogo() {
   return (
-    <div className="flex flex-col items-center mb-6 text-center">
-      {/* Circular neumorphic logo matching the reference image */}
-      <div
-        style={{
-          width: 72,
-          height: 72,
-          borderRadius: "50%",
-          background: "linear-gradient(145deg, #EEF2FB, #FFFFFF)",
-          boxShadow: "8px 8px 20px rgba(20,40,100,0.12), -4px -4px 12px rgba(255,255,255,0.9)",
-          display: "flex",
-          alignItems: "center",
-          justifyContent: "center",
-          marginBottom: 16,
-        }}
-      >
-        <div
-          style={{
-            width: 46,
-            height: 46,
-            borderRadius: "50%",
-            background: "linear-gradient(135deg, #5B8CFF 0%, #2F6BFF 55%, #1E4FD8 100%)",
-            boxShadow: "0 4px 14px rgba(47,107,255,0.45)",
-            display: "flex",
-            alignItems: "center",
-            justifyContent: "center",
-          }}
-        >
-          {/* Flame/wave icon similar to reference */}
-          <svg width="22" height="26" viewBox="0 0 22 26" fill="none">
-            <path
-              d="M11 2C11 2 7 7 7 12C7 14.2 8.1 16.1 9.8 17.3C9.3 16.3 9 15.2 9 14C9 11 11.5 8.5 11.5 8.5C11.5 8.5 14 12 14 15C14 16.7 13.2 18.2 12 19.1C13.5 18.5 15.5 16.7 15.5 14C15.5 10.5 14 7 14 7C16.5 9 18 12 18 15C18 19.4 14.9 23 11 23C7.1 23 4 19.4 4 15C4 9 11 2 11 2Z"
-              fill="white"
-            />
-          </svg>
-        </div>
+    <div className="mb-6 flex flex-col items-center text-center">
+      <div className="bk-frame grid h-20 w-20 place-items-center bg-white p-1">
+        <img
+          src="/beta-mark.png"
+          alt="BETA"
+          width={80}
+          height={80}
+          className="h-full w-full object-contain"
+        />
       </div>
     </div>
   );
@@ -114,16 +65,7 @@ export function AuthInput({
 }) {
   return (
     <div>
-      <div
-        style={{
-          position: "relative",
-          background: "rgba(255,255,255,0.90)",
-          border: `1.5px solid ${error ? "#E5484D" : "var(--border)"}`,
-          borderRadius: "var(--r-sm)",
-          boxShadow: "var(--inset)",
-          transition: "border-color 0.2s, box-shadow 0.2s",
-        }}
-      >
+      <div style={{ position: "relative" }}>
         {icon && (
           <span
             style={{
@@ -131,8 +73,9 @@ export function AuthInput({
               left: 14,
               top: "50%",
               transform: "translateY(-50%)",
-              color: "var(--text-muted)",
+              color: "var(--bk-muted)",
               display: "flex",
+              pointerEvents: "none",
             }}
           >
             {icon}
@@ -145,17 +88,12 @@ export function AuthInput({
           value={value}
           disabled={disabled}
           onChange={(e) => onChange(e.target.value)}
+          className="bk-input"
           style={{
-            width: "100%",
-            padding: icon ? "13px 44px 13px 44px" : "13px 16px",
-            paddingRight: right ? 44 : icon ? 44 : 16,
-            background: "transparent",
-            border: "none",
-            outline: "none",
+            paddingLeft: icon ? 42 : undefined,
+            paddingRight: right ? 44 : undefined,
             fontSize: 14,
-            color: "var(--text)",
-            borderRadius: "inherit",
-            boxSizing: "border-box",
+            ...(error ? { borderColor: "var(--bk-risk)", background: "var(--bk-risk-soft)" } : {}),
           }}
         />
         {right && (
@@ -165,7 +103,7 @@ export function AuthInput({
               right: 14,
               top: "50%",
               transform: "translateY(-50%)",
-              color: "var(--text-muted)",
+              color: "var(--bk-muted)",
               display: "flex",
               cursor: "pointer",
             }}
@@ -175,7 +113,16 @@ export function AuthInput({
         )}
       </div>
       {error && (
-        <p style={{ fontSize: 12, color: "#E5484D", marginTop: 4 }}>{error}</p>
+        <p
+          style={{
+            fontSize: 11,
+            fontWeight: 700,
+            color: "var(--bk-risk-text)",
+            marginTop: 6,
+          }}
+        >
+          {error}
+        </p>
       )}
     </div>
   );
@@ -187,7 +134,6 @@ export function AuthButton({
   type = "button",
   loading = false,
   disabled = false,
-  variant = "primary",
 }: {
   children: React.ReactNode;
   onClick?: () => void;
@@ -196,59 +142,39 @@ export function AuthButton({
   disabled?: boolean;
   variant?: "primary" | "secondary";
 }) {
-  const isPrimary = variant === "primary";
   return (
     <button
       type={type}
       onClick={onClick}
       disabled={disabled || loading}
-      style={{
-        width: "100%",
-        padding: "14px",
-        borderRadius: 999,
-        border: "none",
-        cursor: disabled || loading ? "not-allowed" : "pointer",
-        fontSize: 15,
-        fontWeight: 600,
-        display: "flex",
-        alignItems: "center",
-        justifyContent: "center",
-        gap: 8,
-        transition: "all 0.2s var(--ease)",
-        background: isPrimary
-          ? "var(--brand-grad)"
-          : "rgba(255,255,255,0.7)",
-        color: isPrimary ? "#fff" : "var(--text)",
-        boxShadow: isPrimary
-          ? "var(--shadow-glow), var(--shadow-1)"
-          : "var(--shadow-1)",
-        opacity: disabled || loading ? 0.6 : 1,
-        transform: "translateY(0)",
-      }}
-      onMouseEnter={(e) => {
-        if (!disabled && !loading) {
-          (e.currentTarget as HTMLButtonElement).style.transform = "translateY(-1px)";
-          (e.currentTarget as HTMLButtonElement).style.boxShadow = isPrimary
-            ? "0 0 32px rgba(47,107,255,0.5), 0 8px 24px rgba(20,40,100,.15)"
-            : "0 8px 24px rgba(20,40,100,.12)";
-        }
-      }}
-      onMouseLeave={(e) => {
-        (e.currentTarget as HTMLButtonElement).style.transform = "translateY(0)";
-        (e.currentTarget as HTMLButtonElement).style.boxShadow = isPrimary
-          ? "var(--shadow-glow), var(--shadow-1)"
-          : "var(--shadow-1)";
-      }}
+      className="bk-btn bk-press w-full"
+      style={{ padding: "0.85rem 1.1rem" }}
     >
       {loading ? (
         <>
-          <svg className="animate-spin h-4 w-4" fill="none" viewBox="0 0 24 24">
-            <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" />
+          <svg
+            className="animate-spin"
+            width="14"
+            height="14"
+            fill="none"
+            viewBox="0 0 24 24"
+            aria-hidden="true"
+          >
+            <circle
+              className="opacity-25"
+              cx="12"
+              cy="12"
+              r="10"
+              stroke="currentColor"
+              strokeWidth="4"
+            />
             <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z" />
           </svg>
           Please wait…
         </>
-      ) : children}
+      ) : (
+        children
+      )}
     </button>
   );
 }
@@ -298,14 +224,8 @@ function ArrowRight() {
 function ErrorBox({ message }: { message: string }) {
   return (
     <div
-      style={{
-        background: "rgba(229,72,77,0.08)",
-        border: "1px solid rgba(229,72,77,0.25)",
-        borderRadius: "var(--r-sm)",
-        padding: "10px 14px",
-        fontSize: 13,
-        color: "#C0292D",
-      }}
+      className="bk-panel bk-panel--risk"
+      style={{ padding: "10px 14px", fontSize: 13, fontWeight: 600 }}
     >
       {message}
     </div>
@@ -367,13 +287,17 @@ function LoginForm() {
       <AuthCard>
         <BrandLogo />
 
+        <p className="bk-eyebrow" style={{ textAlign: "center", marginBottom: 8 }}>
+          AI Hallucination Firewall
+        </p>
         <h1
           style={{
-            fontSize: 24,
-            fontWeight: 800,
-            color: "var(--text)",
+            fontSize: 26,
+            fontWeight: 900,
+            letterSpacing: "-0.02em",
+            color: "var(--bk-ink)",
             textAlign: "center",
-            margin: "0 0 4px",
+            margin: "0 0 6px",
           }}
         >
           Welcome Back
@@ -381,7 +305,7 @@ function LoginForm() {
         <p
           style={{
             fontSize: 13,
-            color: "var(--text-muted)",
+            color: "var(--bk-muted)",
             textAlign: "center",
             marginBottom: 24,
           }}
@@ -419,6 +343,7 @@ function LoginForm() {
               display: "flex",
               alignItems: "center",
               justifyContent: "space-between",
+              gap: 8,
             }}
           >
             <label
@@ -426,8 +351,9 @@ function LoginForm() {
                 display: "flex",
                 alignItems: "center",
                 gap: 8,
-                fontSize: 13,
-                color: "var(--text-muted)",
+                fontSize: 12,
+                fontWeight: 600,
+                color: "var(--bk-muted)",
                 cursor: "pointer",
                 userSelect: "none",
               }}
@@ -437,10 +363,9 @@ function LoginForm() {
                 checked={rememberMe}
                 onChange={(e) => setRememberMe(e.target.checked)}
                 style={{
-                  width: 16,
-                  height: 16,
-                  accentColor: "var(--brand-500)",
-                  borderRadius: 4,
+                  width: 15,
+                  height: 15,
+                  accentColor: "var(--bk-brand)",
                 }}
               />
               Remember Me
@@ -448,10 +373,10 @@ function LoginForm() {
             <Link
               href="/auth/forgot-password"
               style={{
-                fontSize: 13,
-                color: "var(--brand-500)",
+                fontSize: 12,
+                fontWeight: 700,
+                color: "var(--bk-brand-text)",
                 textDecoration: "none",
-                fontWeight: 500,
               }}
             >
               Forgot Password?
@@ -466,34 +391,20 @@ function LoginForm() {
           </div>
         </form>
 
-        {/* Divider */}
-        <div
-          style={{
-            display: "flex",
-            alignItems: "center",
-            gap: 12,
-            margin: "20px 0",
-          }}
-        >
-          <div style={{ flex: 1, height: 1, background: "var(--border)" }} />
-          <span style={{ fontSize: 11, color: "var(--text-muted)", letterSpacing: "0.1em" }}>
-            OR CONTINUE WITH
-          </span>
-          <div style={{ flex: 1, height: 1, background: "var(--border)" }} />
-        </div>
-
         <p
           style={{
             textAlign: "center",
             fontSize: 13,
-            color: "var(--text-muted)",
-            marginTop: 8,
+            color: "var(--bk-muted)",
+            marginTop: 20,
+            paddingTop: 16,
+            borderTop: "3px solid var(--bk-line)",
           }}
         >
           Don&apos;t have an account?{" "}
           <Link
             href="/auth/signup"
-            style={{ color: "var(--brand-500)", fontWeight: 600, textDecoration: "none" }}
+            style={{ color: "var(--bk-brand-text)", fontWeight: 800, textDecoration: "none" }}
           >
             Sign Up
           </Link>

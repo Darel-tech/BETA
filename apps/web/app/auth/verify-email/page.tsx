@@ -123,29 +123,10 @@ function VerifyEmailContent() {
         <BrandLogo />
 
         <div style={{ textAlign: "center", marginBottom: 24 }}>
-          {/* Email icon */}
-          <div
-            style={{
-              width: 56,
-              height: 56,
-              borderRadius: "50%",
-              background: "linear-gradient(135deg, rgba(47,107,255,.12), rgba(47,107,255,.06))",
-              border: "1.5px solid rgba(47,107,255,.2)",
-              display: "flex",
-              alignItems: "center",
-              justifyContent: "center",
-              margin: "0 auto 16px",
-            }}
-          >
-            <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="var(--brand-500)" strokeWidth="2">
-              <path strokeLinecap="round" strokeLinejoin="round" d="M4 4h16c1.1 0 2 .9 2 2v12c0 1.1-.9 2-2 2H4c-1.1 0-2-.9-2-2V6c0-1.1.9-2 2-2z" />
-              <polyline points="22,6 12,13 2,6" />
-            </svg>
-          </div>
-          <h1 style={{ fontSize: 22, fontWeight: 800, color: "var(--text)", margin: "0 0 6px" }}>
+          <h1 style={{ fontSize: 24, fontWeight: 900, letterSpacing: "-0.02em", color: "var(--bk-ink)", margin: "0 0 6px" }}>
             Verify your email
           </h1>
-          <p style={{ fontSize: 13, color: "var(--text-muted)", lineHeight: 1.5 }}>
+          <p style={{ fontSize: 13, color: "var(--bk-muted)", lineHeight: 1.5 }}>
             We sent a 6-digit code to your email address.<br />
             Enter it below — it expires in 15 minutes.
           </p>
@@ -154,12 +135,13 @@ function VerifyEmailContent() {
         {success ? (
           <div
             style={{
-              background: "rgba(23,178,106,0.10)",
-              border: "1px solid rgba(23,178,106,0.25)",
-              borderRadius: "var(--r-sm)",
+              background: "var(--bk-success-soft)",
+              border: "3px solid var(--bk-line)",
+              borderRadius: 0,
+              boxShadow: "4px 4px 0 var(--bk-shadow)",
               padding: "16px",
               textAlign: "center",
-              color: "#17B26A",
+              color: "var(--bk-success)",
               fontWeight: 600,
               fontSize: 14,
             }}
@@ -172,7 +154,7 @@ function VerifyEmailContent() {
 
             {/* OTP input boxes */}
             <div
-              style={{ display: "flex", gap: 10, justifyContent: "center" }}
+              style={{ display: "flex", gap: 8, justifyContent: "center" }}
               onPaste={handleOtpPaste}
             >
               {otp.map((digit, idx) => (
@@ -187,19 +169,20 @@ function VerifyEmailContent() {
                   onKeyDown={(e) => handleOtpKeyDown(idx, e)}
                   disabled={loading}
                   style={{
-                    width: 46,
-                    height: 54,
+                    width: 44,
+                    height: 52,
                     textAlign: "center",
                     fontSize: 22,
-                    fontWeight: 700,
-                    color: "var(--text)",
-                    background: "rgba(255,255,255,0.90)",
-                    border: `2px solid ${digit ? "var(--brand-500)" : "var(--border)"}`,
-                    borderRadius: "var(--r-sm)",
+                    fontWeight: 900,
+                    color: "var(--bk-ink)",
+                    background: digit ? "var(--bk-brand-soft)" : "var(--bk-paper)",
+                    border: "3px solid var(--bk-line)",
+                    borderColor: digit ? "var(--bk-brand)" : "var(--bk-line)",
+                    borderRadius: 0,
                     outline: "none",
-                    boxShadow: digit ? "0 0 0 3px rgba(47,107,255,0.12)" : "var(--inset)",
-                    transition: "border-color 0.2s, box-shadow 0.2s",
-                    caretColor: "var(--brand-500)",
+                    boxShadow: "4px 4px 0 var(--bk-shadow)",
+                    transition: "transform 140ms ease, box-shadow 140ms ease",
+                    caretColor: "var(--bk-brand)",
                   }}
                 />
               ))}
@@ -219,7 +202,7 @@ function VerifyEmailContent() {
                   border: "none",
                   cursor: countdown > 0 ? "default" : "pointer",
                   fontSize: 13,
-                  color: countdown > 0 ? "var(--text-muted)" : "var(--brand-500)",
+                  color: countdown > 0 ? "var(--bk-muted)" : "var(--bk-brand-text)",
                   fontWeight: 500,
                 }}
               >
@@ -237,11 +220,11 @@ function VerifyEmailContent() {
           style={{
             textAlign: "center",
             fontSize: 12,
-            color: "var(--text-muted)",
+            color: "var(--bk-muted)",
             marginTop: 20,
           }}
         >
-          <Link href="/auth/login" style={{ color: "var(--brand-500)", textDecoration: "none" }}>
+          <Link href="/auth/login" style={{ color: "var(--bk-brand-text)", textDecoration: "none" }}>
             ← Back to Sign In
           </Link>
         </p>
