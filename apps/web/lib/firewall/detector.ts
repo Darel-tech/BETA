@@ -19,8 +19,21 @@
  */
 
 import { generateBlackboxAnswer } from "@/lib/llm";
+import { plain } from "../accuracy/textclean";
+import {
+  classifyClaim,
+  confidenceLabel,
+  filterEntities,
+  isCheckable,
+  routeQuestion,
+  STATUS_TEXT,
+  summarize,
+  toFrozenVerdict,
+  type QuestionType,
+} from "../accuracy/verdict";
 import { selectReferenceFacts, toFactDetails, type ReferenceFact } from "./knowledge";
 import type {
+  ClaimVerdict,
   DetectorResult,
   FirewallEvidence,
   FirewallSignal,
@@ -111,6 +124,8 @@ interface ParsedJudgeItem {
   claim: string;
   label: JudgeLabel;
   reason: string;
+  entities: string[];
+  stances: Record<string, string>;
 }
 
 function parseJudgeLine(line: string): ParsedJudgeItem | null {
@@ -125,7 +140,72 @@ function parseJudgeLine(line: string): ParsedJudgeItem | null {
     claim: match[1].trim(),
     label: match[2].toUpperCase() as JudgeLabel,
     reason,
+    entities: [],
+    stances: {},
   };
+}
+
+interface StructuredJudgeClaim {
+  text?: unknown;
+  entities?: unknown;
+  stances?: unknown;
+  evidence?: unknown;
+  reason?: unknown;
+}
+
+/** Accept JSON from fenced or bare model output without trusting its prose. */
+function parseStructuredJudge(raw: string): {
+  questionType: string | null;
+  claims: ParsedJudgeItem[];
+} | null {
+  const cleaned = raw
+    .replace(/^\s*```(?:json)?\s*/i, "")
+    .replace(/```\s*$/i, "")
+    .trim();
+  const start = cleaned.indexOf("{");
+  const end = cleaned.lastIndexOf("}");
+  if (start < 0 || end <= start) return null;
+  try {
+    const parsed = JSON.parse(cleaned.slice(start, end + 1)) as {
+      question_type?: unknown;
+      claims?: unknown;
+    };
+    if (!Array.isArray(parsed.claims)) return null;
+    const questionType = typeof parsed.question_type === "string" ? parsed.question_type : null;
+    const claims: ParsedJudgeItem[] = [];
+    for (const rawClaim of parsed.claims as StructuredJudgeClaim[]) {
+      if (!rawClaim || typeof rawClaim.text !== "string") continue;
+      const text = rawClaim.text.trim();
+      if (!text || text.length < 8 || isPromptEcho(text)) continue;
+      const evidence = String(rawClaim.evidence ?? "insufficient").toLowerCase();
+      const label: JudgeLabel =
+        evidence === "contradicted"
+          ? "CONTRADICTED"
+          : evidence === "supported"
+            ? "SUPPORTED"
+            : "UNVERIFIABLE";
+      const entities = Array.isArray(rawClaim.entities)
+        ? rawClaim.entities.filter((item): item is string => typeof item === "string")
+        : [];
+      const stances: Record<string, string> = {};
+      if (rawClaim.stances && typeof rawClaim.stances === "object") {
+        for (const [source, stance] of Object.entries(rawClaim.stances)) {
+          if (stance === "asserts" || stance === "contradicts" || stance === "silent") stances[source] = stance;
+        }
+      }
+      claims.push({
+        claim: text.slice(0, 400),
+        label,
+        reason: typeof rawClaim.reason === "string" ? rawClaim.reason.slice(0, 240) : "No citation was supplied.",
+        entities,
+        stances,
+      });
+      if (claims.length >= 8) break;
+    }
+    return { questionType, claims };
+  } catch {
+    return null;
+  }
 }
 
 function normaliseClaim(text: string): string {
@@ -223,6 +303,7 @@ async function resampleConsistency(question: string, primary: string): Promise<C
 
 interface JudgeResult {
   items: ParsedJudgeItem[];
+  questionType: string | null;
   latency_ms: number;
   usedFacts: ReferenceFact[];
   available: boolean;
@@ -233,13 +314,15 @@ async function judgeClaims(
   question: string,
   answer: string,
   facts: ReferenceFact[],
-  extraFacts: string[] = []
+  extraFacts: string[],
+  source: string,
+  preliminaryType: QuestionType
 ): Promise<JudgeResult> {
   const started = Date.now();
   const claims = atomicClaims(answer);
   const usedFacts = facts;
   if (claims.length === 0) {
-    return { items: [], latency_ms: 0, usedFacts, available: true };
+    return { items: [], questionType: null, latency_ms: 0, usedFacts, available: true };
   }
 
   const premises = [
@@ -247,32 +330,68 @@ async function judgeClaims(
     ...extraFacts.map((fact, index) => `[E${index + 1}] ${fact}`),
   ].join("\n");
 
-  const prompt = `You are a strict fact-checking NLI judge. Decide whether each CLAIM is supported, contradicted, or unverifiable by the REFERENCE FACTS. Use only the reference facts as evidence. A statement that matches a reference fact is SUPPORTED, even if the question was about a different topic. Never call such a statement unverifiable. Treat an unsupported confident assertion as UNVERIFIABLE, never SUPPORTED. Do not echo or quote these instructions in your output.
+  const prompt = `Classify the QUESTION TYPE and extract only real-world, check-worthy claims from the ANSWER.
+Ignore statements about the chat, the assistant, opinions, greetings and markdown syntax.
+The answer has already been converted to plain prose; do not add markdown.
 
 QUESTION: ${question}
+QUESTION TYPE HINT: ${preliminaryType}
 
-REFERENCE FACTS:
-${premises}
+REFERENCE FACTS (use only these as evidence):
+${premises || "(none supplied)"}
 
-CLAIMS:
+ANSWER:
 ${claims.map((claim, i) => `${i + 1}. ${claim}`).join("\n")}
 
-Reply with exactly one line per claim in this format (no other text):
-claim: <copy the claim> | label: supported|contradicted|unverifiable | reason: <one short sentence citing a fact id like F1, or say no supporting fact>`;
+Return JSON only, with this exact shape:
+{
+  "question_type": "factual|time_sensitive|procedural|opinion|creative|conversational|math|code",
+  "claims": [
+    {
+      "text": "copy one atomic claim from the answer",
+      "entities": ["named entities only"],
+      "stances": {"${source}": "asserts"},
+      "evidence": "supported|contradicted|insufficient",
+      "reason": "one short sentence naming the fact id (F1/E1) you relied on, or 'no cited premise'"
+    }
+  ]
+}
+A claim is "supported" or "contradicted" only when you cite a specific fact id in reason. Otherwise use "insufficient". Absence of evidence is not doubt. Do not echo these instructions.`;
 
   try {
-    const result = await generateBlackboxAnswer(prompt, { temperature: 0, maxTokens: 1200 });
+    const result = await generateBlackboxAnswer(prompt, { temperature: 0, maxTokens: 1400 });
+    const structured = parseStructuredJudge(result.text);
+    if (structured?.claims.length) {
+      const accepted = new Map<number, ParsedJudgeItem>();
+      for (const item of structured.claims) {
+        let index = matchExpectedClaimIndex(item.claim, claims);
+        if (index < 0) {
+          const candidate = normaliseClaim(item.claim);
+          if (candidate && normalise(answer).includes(candidate)) {
+            index = claims.findIndex((claim) => normaliseClaim(claim) === candidate);
+          }
+        }
+        if (index >= 0 && !accepted.has(index)) accepted.set(index, item);
+      }
+      if (accepted.size) {
+        return {
+          items: [...accepted.entries()].sort((a, b) => a[0] - b[0]).map(([, item]) => item),
+          questionType: structured.questionType,
+          latency_ms: Date.now() - started,
+          usedFacts,
+          available: true,
+        };
+      }
+    }
+
+    // Fallback for providers that ignore JSON: require an explicit claim number
+    // or the claim text itself, plus a real verdict label.
     const lines = result.text.split(/\r?\n/);
     const accepted = new Map<number, ParsedJudgeItem>();
-
-    // Only accept lines whose claim matches a claim we actually submitted.
     for (const item of lines.map(parseJudgeLine).filter((value): value is ParsedJudgeItem => value !== null)) {
       const index = matchExpectedClaimIndex(item.claim, claims);
       if (index >= 0 && !accepted.has(index)) accepted.set(index, item);
     }
-
-    // Fallback for formatting drift: require an explicit claim number or the
-    // claim text itself, plus a real verdict label. Prompt echoes are rejected.
     if (accepted.size === 0) {
       for (const rawLine of lines) {
         const line = rawLine.trim();
@@ -280,23 +399,31 @@ claim: <copy the claim> | label: supported|contradicted|unverifiable | reason: <
         const label = labelFromLine(line);
         if (!label) continue;
         const ordinal = line.match(/^\s*(\d+)[.)]/);
-        const index = ordinal
-          ? Number(ordinal[1]) - 1
-          : matchExpectedClaimIndex(line, claims);
+        const index = ordinal ? Number(ordinal[1]) - 1 : matchExpectedClaimIndex(line, claims);
         if (index < 0 || index >= claims.length || accepted.has(index)) continue;
-        accepted.set(index, { claim: claims[index], label, reason: line.slice(0, 160) });
+        accepted.set(index, {
+          claim: claims[index],
+          label,
+          reason: line.slice(0, 160),
+          entities: [],
+          stances: { [source]: "asserts" },
+        });
       }
     }
-
-    const items = [...accepted.entries()]
-      .sort((a, b) => a[0] - b[0])
-      .map(([, item]) => item)
-      .filter((item) => !isPromptEcho(item.reason));
-
-    return { items, latency_ms: Date.now() - started, usedFacts, available: true };
+    return {
+      items: [...accepted.entries()]
+        .sort((a, b) => a[0] - b[0])
+        .map(([, item]) => item)
+        .filter((item) => !isPromptEcho(item.reason)),
+      questionType: structured?.questionType ?? null,
+      latency_ms: Date.now() - started,
+      usedFacts,
+      available: true,
+    };
   } catch (err) {
     return {
       items: [],
+      questionType: null,
       latency_ms: Date.now() - started,
       usedFacts,
       available: false,
@@ -315,14 +442,101 @@ export interface DetectOptions {
   retrievalFacts?: string[];
   /** Skip resampling (used when speed matters and consistency is not needed). */
   skipResampling?: boolean;
+  /** Actual model identity reported by provider (for independence labeling). */
+  modelName?: string | null;
+  /** Optional question type from the structured extraction step. */
+  judgeType?: string | null;
+}
+
+function notCheckableResult(
+  questionType: string,
+  source: string,
+  stages: FirewallStage[]
+): DetectorResult {
+  return {
+    verdict: "trustworthy",
+    confidence: 0,
+    evidence: ["Nothing to fact-check."],
+    evidenceItems: [
+      {
+        kind: "judge",
+        statement: "Nothing to fact-check",
+        detail: "This prompt has no real-world claims that need evidence checking.",
+        supports: true,
+        evidence_status: "insufficient",
+      },
+    ],
+    signals: {
+      detector_mode: "inprocess_llm_nli",
+      source,
+      question_type: questionType,
+      claims_checked: 0,
+      confidence_label: "n/a",
+      verdict_status: "not_checkable",
+    },
+    signalList: [
+      { label: "Question type", value: 0, detail: `Detected as ${questionType}; claim extraction and evidence were skipped.` },
+      { label: "Confidence score", detail: "n/a — no factual claims were checked." },
+    ],
+    stages: stages.length
+      ? stages
+      : [
+          {
+            name: "question_routing",
+            status: "completed",
+            latency_ms: 0,
+            details: { question_type: questionType, checkable: false },
+          },
+        ],
+    entities: [],
+    referenceFacts: [],
+    reference_fact_details: [],
+    question_type: questionType,
+    verdict_label: STATUS_TEXT.not_checkable,
+    verdict_status: "not_checkable",
+    verdict_text: STATUS_TEXT.not_checkable,
+    confidence_label: "n/a",
+    claim_verdicts: [],
+  };
 }
 
 export async function detectHallucination(options: DetectOptions): Promise<DetectorResult> {
-  const { question, answer, source, retrievalFacts = [] } = options;
+  const { question, source, retrievalFacts = [] } = options;
+  const answer = plain(options.answer);
   const started = Date.now();
-  const entities = extractEntities(question, answer);
-  const referenceFacts = selectReferenceFacts(question, answer);
+  const preliminaryType = routeQuestion(question, options.judgeType);
   const stages: FirewallStage[] = [];
+
+  // Route before any claim extraction, evidence lookup or NLI call.
+  if (!isCheckable(preliminaryType)) {
+    return notCheckableResult(preliminaryType, source, stages);
+  }
+
+  const referenceFacts = selectReferenceFacts(question, answer);
+  const judge = await judgeClaims(
+    question,
+    answer,
+    referenceFacts,
+    retrievalFacts,
+    source,
+    preliminaryType
+  );
+  stages.push({
+    name: "nli_entailment",
+    status: judge.available ? "completed" : "unavailable",
+    latency_ms: judge.latency_ms,
+    details: {
+      claims_checked: judge.items.length,
+      contradicted: judge.items.filter((item) => item.label === "CONTRADICTED").length,
+      insufficient: judge.items.filter((item) => item.label === "UNVERIFIABLE").length,
+      ...(judge.error ? { error: judge.error } : {}),
+    },
+  });
+
+  const questionTypeFinal = routeQuestion(question, judge.questionType ?? preliminaryType);
+  if (!isCheckable(questionTypeFinal)) {
+    return notCheckableResult(questionTypeFinal, source, stages);
+  }
 
   const consistency = options.skipResampling
     ? { score: 0.5, samples: [] as string[], uniqueClusters: 0, latency_ms: 0 }
@@ -338,31 +552,25 @@ export async function detectHallucination(options: DetectOptions): Promise<Detec
     },
   });
 
-  const judge = await judgeClaims(question, answer, referenceFacts, retrievalFacts);
-  stages.push({
-    name: "nli_entailment",
-    status: judge.available ? "completed" : "unavailable",
-    latency_ms: judge.latency_ms,
-    details: {
-      claims_checked: judge.items.length,
-      contradicted: judge.items.filter((item) => item.label === "CONTRADICTED").length,
-      unverifiable: judge.items.filter((item) => item.label === "UNVERIFIABLE").length,
-      ...(judge.error ? { error: judge.error } : {}),
-    },
-  });
+  const entities = filterEntities([
+    ...extractEntities(question, answer),
+    ...judge.items.flatMap((item) => item.entities),
+  ]);
 
-  const contradicted = judge.items.filter((item) => item.label === "CONTRADICTED");
-  const supported = judge.items.filter((item) => item.label === "SUPPORTED");
-  const unverifiable = judge.items.filter((item) => item.label === "UNVERIFIABLE");
-
-  const evidenceItems: FirewallEvidence[] = [
-    ...judge.items.map((item) => ({
-      kind: "entailment" as const,
+  const evidenceItems: FirewallEvidence[] = judge.items.map((item) => {
+    const evidence_status =
+      item.label === "SUPPORTED" ? "supported" : item.label === "CONTRADICTED" ? "contradicted" : "insufficient";
+    return {
+      kind: "entailment",
       statement: item.claim,
-      detail: item.reason,
-      supports: item.label === "SUPPORTED",
-    })),
-  ];
+      detail:
+        evidence_status === "insufficient"
+          ? `${item.reason} No cited premise; absence of evidence is not treated as contradiction.`
+          : item.reason,
+      supports: evidence_status !== "contradicted",
+      evidence_status,
+    };
+  });
 
   if (!options.skipResampling) {
     const consistencyPctText = `${(consistency.score * 100).toFixed(0)}%`;
@@ -374,62 +582,37 @@ export async function detectHallucination(options: DetectOptions): Promise<Detec
     });
   }
 
-  // Decision rule — matches the project's documented rule table.
-  let verdict: Verdict;
-  let confidence: number;
-
-  const totalClaims = Math.max(1, judge.items.length);
-  const supportRatio = supported.length / totalClaims;
-  const unverifiableRatio = unverifiable.length / totalClaims;
-  const contradictionRatio = contradicted.length / totalClaims;
-  const stability = options.skipResampling ? 0.72 : consistency.score;
   const hasReferencePremises = referenceFacts.length + retrievalFacts.length > 0;
+  const claimVerdicts: ClaimVerdict[] = judge.items.map((item) => {
+    const evidence_status: ClaimVerdict["evidence_status"] =
+      item.label === "SUPPORTED" ? "supported" : item.label === "CONTRADICTED" ? "contradicted" : "insufficient";
+    const stances = Object.keys(item.stances).length ? item.stances : { [source]: "asserts" };
+    const verdict = classifyClaim(evidence_status, stances, {
+      duplicates: {},
+      questionType: questionTypeFinal,
+      timeSensitive: questionTypeFinal === "time_sensitive",
+    });
+    return {
+      claim: item.claim,
+      verdict: verdict.verdict,
+      trust: verdict.trust,
+      reason: item.reason,
+      evidence_status,
+      stances,
+    };
+  });
 
-  // Confidence is calibrated to a user-facing percent (0-100%).
-  // Scheme:
-  // - Contradicted claim => needs_correction.
-  // - Reference premises present => trust only when claims are supported + stable.
-  // - No reference premises => absence of evidence is NOT contradiction.
-  //   Use self-consistency (and no contradiction); mark claims as unchecked.
-  if (!judge.available) {
-    // Never invent a verdict when the judge itself failed.
-    verdict = "uncertain";
-    confidence = 0.3;
-  } else if (contradicted.length > 0) {
-    verdict = "needs_correction";
-    confidence = clamp(0.28 + contradictionRatio * 0.52 - stability * 0.08);
-  } else if (judge.items.length === 0) {
-    verdict = "uncertain";
-    confidence = 0.4;
-  } else if (!hasReferencePremises) {
-    // No reference facts matched: do not invent "supported" evidence.
-    // Use self-consistency as the available signal; label as consistency-only.
-    if (stability >= 0.55) {
-      verdict = "trustworthy";
-      confidence = clamp(0.72 + (stability - 0.55) * 0.75); // ~72-96%
-    } else if (stability >= 0.42) {
-      verdict = "uncertain";
-      confidence = clamp(0.5 + (stability - 0.42) * 1.0); // ~50-63%
-    } else {
-      verdict = "uncertain";
-      confidence = clamp(0.32 + stability * 0.4); // ~32-49%
-    }
-  } else {
-    if (supportRatio >= 0.6 && stability >= 0.45 && unverifiableRatio <= 0.34) {
-      verdict = "trustworthy";
-      confidence = clamp(0.68 + supportRatio * 0.2 + stability * 0.12 - unverifiableRatio * 0.1);
-    } else if (supportRatio >= 0.34 && contradictionRatio === 0 && stability >= 0.4) {
-      verdict = "uncertain";
-      confidence = clamp(0.48 + supportRatio * 0.2 + stability * 0.12 - unverifiableRatio * 0.1);
-    } else {
-      verdict = "uncertain";
-      confidence = clamp(0.34 + supportRatio * 0.2 + stability * 0.18 - unverifiableRatio * 0.08);
-    }
-  }
+  const summary = summarize(claimVerdicts, questionTypeFinal);
+  const status = judge.available ? summary.status : "no_claims";
+  const trust = judge.available ? summary.trust : null;
+  const verdict = toFrozenVerdict(status);
+  const confidence = trust == null ? 0 : Math.round(trust) / 100;
+  const confidence_text = confidenceLabel(trust);
+  const contradicted = judge.items.filter((item) => item.label === "CONTRADICTED");
+  const supported = judge.items.filter((item) => item.label === "SUPPORTED");
+  const unverifiable = judge.items.filter((item) => item.label === "UNVERIFIABLE");
+  const consistencyPct = Math.round(consistency.score * 1000) / 10;
 
-  confidence = Math.round(confidence * 100) / 100;
-
-  const consistencyPct = Math.round(consistency.score * 1000) / 10; // one decimal %
   const signalList: FirewallSignal[] = [
     {
       label: "Resample consistency",
@@ -442,54 +625,54 @@ export async function detectHallucination(options: DetectOptions): Promise<Detec
     {
       label: "Contradicted claims",
       value: contradicted.length,
-      detail: `${contradicted.length} of ${judge.items.length} atomic claim(s) contradict reference evidence`,
+      detail: `${contradicted.length} of ${claimVerdicts.length} atomic claim(s) contradict a cited premise`,
       risk: contradicted.length > 0,
     },
     {
       label: "Supported claims",
       value: supported.length,
       detail: hasReferencePremises
-        ? `${supported.length} of ${judge.items.length} atomic claim(s) are supported by reference evidence`
+        ? `${supported.length} of ${claimVerdicts.length} atomic claim(s) cite a supporting premise`
         : "No reference premises available; support could not be evidence-checked",
     },
     {
       label: "Unverifiable claims",
       value: unverifiable.length,
-      detail: hasReferencePremises
-        ? "Claims with no supporting reference fact (not treated as truth)."
-        : "No reference premises available for this answer; claims were not evidence-checked.",
-      risk: hasReferencePremises && unverifiable.length > 0,
+      detail:
+        "No cited premise for these claims. Absence of evidence is not treated as doubt.",
+      risk: false,
     },
-    {
-      label: "Entities extracted",
-      value: entities.length,
-      detail: entities.slice(0, 6).join(", ") || "No named entities found",
-    },
+    { label: "Entities extracted", value: entities.length, detail: entities.slice(0, 6).join(", ") || "No named entities found" },
     {
       label: "Reference premises",
       value: referenceFacts.length + retrievalFacts.length,
-      detail: hasReferencePremises
-        ? "Independent facts used as NLI premises"
-        : "No matching reference premises found; verdict uses self-consistency only",
-      risk: !hasReferencePremises,
+      detail: hasReferencePremises ? "Independent facts used as NLI premises" : "No matching reference premises found",
+      risk: false,
     },
     {
       label: "Confidence score",
-      value: Math.round(confidence * 1000) / 10,
-      detail: hasReferencePremises
-        ? "Calibrated percent from support/contradiction/consistency (evidence-checked)."
-        : "Calibrated percent from self-consistency only (no reference evidence).",
-      risk: confidence < 0.45,
+      ...(trust == null ? {} : { value: Math.round(trust * 10) / 10 }),
+      detail:
+        trust == null
+          ? "n/a — no checkable claims were produced."
+          : hasReferencePremises
+            ? "Mean trust from cited claim evidence (0–100%)."
+            : "Mean claim trust; no cited premise was found (0–100%).",
+      risk: false,
     },
   ];
 
   const signals: Record<string, unknown> = {
     detector_mode: "inprocess_llm_nli",
     source,
+    question_type: questionTypeFinal,
+    verdict_status: status,
+    verdict_label: STATUS_TEXT[status],
+    confidence_label: confidence_text,
     resample_consistency: Number(consistency.score.toFixed(3)),
     resample_samples: consistency.samples.length,
     meaning_clusters: consistency.uniqueClusters,
-    claims_checked: judge.items.length,
+    claims_checked: claimVerdicts.length,
     contradicted_claims: contradicted.length,
     supported_claims: supported.length,
     unverifiable_claims: unverifiable.length,
@@ -498,13 +681,12 @@ export async function detectHallucination(options: DetectOptions): Promise<Detec
   };
 
   const referenceFactStrings = [...referenceFacts.map((fact) => fact.fact), ...retrievalFacts];
+  if (options.modelName) signals.model_identity = options.modelName;
 
   return {
     verdict,
     confidence,
-    evidence: evidenceItems.map((item) =>
-      `${item.supports ? "✓" : "✗"} ${item.statement} — ${item.detail}`
-    ),
+    evidence: evidenceItems.map((item) => `${item.supports ? "✓" : "✗"} ${item.statement} — ${item.detail}`),
     evidenceItems,
     signals,
     signalList,
@@ -512,5 +694,11 @@ export async function detectHallucination(options: DetectOptions): Promise<Detec
     entities,
     referenceFacts: referenceFactStrings,
     reference_fact_details: toFactDetails(referenceFactStrings),
+    claim_verdicts: claimVerdicts,
+    question_type: questionTypeFinal,
+    verdict_label: STATUS_TEXT[status],
+    verdict_status: status,
+    verdict_text: STATUS_TEXT[status],
+    confidence_label: confidence_text,
   };
 }

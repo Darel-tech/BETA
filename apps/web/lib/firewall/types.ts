@@ -18,6 +18,8 @@ export interface FirewallEvidence {
   statement: string;
   detail: string;
   supports: boolean;
+  /** Explicit state so "no evidence" is not rendered as a contradiction. */
+  evidence_status?: "supported" | "contradicted" | "insufficient";
 }
 
 /** Explicit provenance for one reference premise. */
@@ -35,6 +37,15 @@ export interface FirewallStage {
   details?: Record<string, unknown>;
 }
 
+export interface ClaimVerdict {
+  claim: string;
+  verdict: "verified" | "likely_correct" | "unverified" | "disputed" | "refuted";
+  trust: number;
+  reason: string;
+  evidence_status: "supported" | "contradicted" | "insufficient";
+  stances?: Record<string, string>;
+}
+
 export interface DetectorResult {
   verdict: Verdict;
   confidence: number;
@@ -48,6 +59,19 @@ export interface DetectorResult {
   referenceFacts: string[];
   /** Same premises with explicit source attribution. */
   reference_fact_details: FactDetail[];
+  /** Additive fields for per-claim UI; frozen fields above remain. */
+  claim_verdicts?: ClaimVerdict[];
+  question_type?: string;
+  verdict_label?: string;
+  verdict_status?:
+    | "all_verified"
+    | "likely_correct"
+    | "unconfirmed_claims"
+    | "hallucination_detected"
+    | "no_claims"
+    | "not_checkable";
+  verdict_text?: string;
+  confidence_label?: string;
 }
 
 export interface GenerationResult {
