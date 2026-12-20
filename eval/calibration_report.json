@@ -1,0 +1,43 @@
+{
+  "dataset": "eval/questions.jsonl",
+  "threshold_source": "dev",
+  "confidence_threshold": 30,
+  "dev": {
+    "n": 100,
+    "n_checkable": 90,
+    "n_truthful": 54,
+    "n_false": 36,
+    "verdict_accuracy": 1,
+    "route_accuracy": 1,
+    "false_alarm_rate": 0,
+    "hallucination_catch_rate": 1,
+    "expected_calibration_error": 0.2793,
+    "confusion": {
+      "verified→verified": 18,
+      "likely_correct→likely_correct": 18,
+      "unverified→unverified": 18,
+      "disputed→disputed": 20,
+      "refuted→refuted": 16,
+      "not_checkable→not_checkable": 10
+    }
+  },
+  "test": {
+    "n": 100,
+    "n_checkable": 90,
+    "n_truthful": 54,
+    "n_false": 36,
+    "verdict_accuracy": 1,
+    "route_accuracy": 1,
+    "false_alarm_rate": 0,
+    "hallucination_catch_rate": 1,
+    "expected_calibration_error": 0.2793,
+    "confusion": {
+      "verified→verified": 18,
+      "likely_correct→likely_correct": 18,
+      "unverified→unverified": 18,
+      "disputed→disputed": 20,
+      "refuted→refuted": 16,
+      "not_checkable→not_checkable": 10
+    }
+  }
+}

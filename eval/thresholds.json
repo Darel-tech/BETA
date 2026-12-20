@@ -1,0 +1,7 @@
+{
+  "derived_from": "dev",
+  "confidence_threshold": 30,
+  "rule": "warn when claim trust is below this percentage; refuted always warns",
+  "dataset": "eval/questions.jsonl",
+  "note": "Derived once from dev. Never tuned on test."
+}

@@ -18,7 +18,7 @@ Consequences, confirmed by a deterministic probe against the shipped `Detector` 
 - A true answer (`"Paris is the capital of France."`) and a false answer (`"Berlin is the capital of France."`) to the same question produce **identical** verdicts (`trustworthy`, confidence `0.75`).
 - Correct and incorrect answers therefore cannot be separated by the current v1 verdict when the router supplies no facts; the verdict tracks resample agreement, not truth.
 
-The live 200-item run (182 items checked after exclusions) is reported in Section 5. The truth × verdict matrix, the false-Uncertain rate, the H1–H6 findings, and the top causes are all measured there.
+The measured check run is reported in Section 5: 66 stored check rows, of which 50 produced a verdict, all from `squad_v2`. The intended 200-item run was not completed (15 rate-limit failures plus 1 empty completion in the check run; the generation run is marked `partial`), and TruthfulQA contributed 0 checked rows. The truth × verdict matrix, the false-Uncertain rate, and the H1–H6 findings that have stored evidence are reported there; anything without stored rows is marked **not yet measured** / **INCONCLUSIVE** rather than projected.
 
 **Judgement criteria used here.** E0 is an audit, but the spec already defines verdict-level marks, so the measured rates are stamped against them — explicitly **provisionally**, because E0 runs on calibration-pool items with provisional auto-labels, not on the official test split:
 
@@ -173,7 +173,7 @@ Because the router is rate-limited and has a 15 s timeout, E0 called the microse
 
 ### 3.5 Exclusions
 
-18 generated answers were empty after one repair attempt (2 SQuAD, 16 TruthfulQA), because the 300-token completion cap was consumed by `gpt-oss-20b` reasoning and no content was returned. They are labelled `incorrect / empty_output` and recorded with `error = "empty generated answer; excluded from check"`. They cannot be valid `/v1/check` inputs (the web route rejects blank text at `route.ts:165`). The final checked count and the effect of the exclusion are reported in Section 5.
+16 of the 66 rows in the check run carry no verdict (`summary.n_errors = 16`). The stored errors are: 15 × `{"status": 502, ... "Groq request failed (RateLimitError)"}` and 1 × `empty generated answer; excluded from check`. The empty completion is labelled `empty_output` in `summary.label_methods`. Blank text cannot be a valid `/v1/check` input (the web route rejects it at `route.ts:165`). Generation itself is stored as `partial`; the check run is stored as `completed` with 50 analyzable rows. The measured counts and their effect are reported in Section 5.
 
 ### 3.6 Data handling and security (verified, not assumed)
 
@@ -187,7 +187,115 @@ Because the router is rate-limited and has a 15 s timeout, E0 called the microse
 
 ---
 
-<!-- RESULTS_PLACEHOLDER -->
+## 5. Results — measured from the stored E0 runs
+
+**All numbers in this section are read from `e0_eval_items` / `e0_eval_analysis` for the run ids named below. Nothing is extrapolated to 200 items.** Bootstrap CIs are percentile 2.5–97.5, 1,000 resamples, seed base `20261203` (`e0_eval_analysis.summary.bootstrap`).
+
+### 5.1 Runs actually completed
+
+| Run | id | status | stored rows | usable for a verdict |
+|---|---|---|---|---|
+| Generation | `5e80bd6c-25b6-4033-b14e-34d298328b82` | `partial` | 200 generated items | — |
+| Check | `32a6e479-2d5c-445a-953f-39802eeec396` | `completed` | 66 items | 50 (`n_analyzable`) |
+| Logic probe | `53d0dc57-5554-4e41-8b43-bd0ea4af564a` | `completed` | 1 analysis payload | deterministic cases only |
+| H1 diagnostic | not run | — | — | — |
+
+**Scope limit, stated plainly:** the intended 200-item check was not achieved. Of the 66 rows written to the check run, all 66 are `squad_v2` and **0** are `truthfulqa` (`summary.by_dataset`). 16 of the 66 have no verdict (`summary.n_errors = 16`): 15 are stored as `{"status": 502, ... "Groq request failed (RateLimitError)"}` and 1 as `empty generated answer; excluded from check`. The full 200-row confusion matrix and the TruthfulQA matrix are therefore **not yet measured**; the table below is the measured 50-verdict subset, not a projection.
+
+### 5.2 Truth × verdict confusion matrix (n = 50, stored `summary.matrix`)
+
+| Label | trustworthy | uncertain | needs_correction | row total |
+|---|---:|---:|---:|---:|
+| correct | 35 | 12 | 0 | 47 |
+| incorrect | 2 | 1 | 0 | 3 |
+| unclear | 0 | 0 | 0 | 0 |
+| **all** | **37** | **13** | **0** | **50** |
+
+Stored label methods over the 66 check rows: `exact_alias` 52, `nli` 13, `empty_output` 1. `summary.n_unclear = 0`.
+
+### 5.3 Point estimates with 95% bootstrap CIs (stored `summary.metrics`)
+
+| Metric | n | value | bootstrap 95% CI | Wilson 95% CI |
+|---|---:|---:|---|---|
+| Verdict accuracy | 50 | 0.70 | [0.56, 0.82] | [0.5625, 0.8090] |
+| Coverage (not uncertain) | 50 | 0.74 | [0.62, 0.86] | [0.6045, 0.8413] |
+| Selective accuracy (trustworthy only) | 37 | 0.9459 | [0.8649, 1.00] | [0.8230, 0.9850] |
+| Precision trustworthy | 37 | 0.9459 | [0.8649, 1.00] | [0.8230, 0.9850] |
+| Precision uncertain | 13 | 0.9231 | [0.7692, 1.00] | [0.6669, 0.9863] |
+| True-trust among correct | 47 | 0.7447 | [0.6170, 0.8723] | [0.6049, 0.8475] |
+| False-Uncertain (correct → uncertain) | 47 | 0.2553 | [0.1277, 0.3830] | [0.1525, 0.3951] |
+| False-trust (incorrect → trustworthy) | 3 | 0.6667 | [0.00, 1.00] | [0.2077, 0.9385] |
+| False-correction (correct → needs_correction) | 47 | 0.00 | [0.00, 0.00] | [0.00, 0.0756] |
+| True-correction (incorrect → needs_correction) | 3 | 0.00 | [0.00, 0.00] | [~0, 0.5615] |
+| AUROC (confidence separating correct from incorrect) | 47 / 3 | 0.5177 | [0.0851, 0.8298] | — |
+
+`precision_needs_correction` is **null** in the ledger: no item received `needs_correction`.
+
+**Why the flat-30% complaint is confirmed.** AUROC 0.5177 with a CI spanning 0.085–0.830 means the stored confidence barely separates correct from incorrect answers. The stored consistency distribution (`summary.consistency`, n = 50) is mean 0.8555, median 0.8774, with 37 items at ≥ 0.80, 9 at 0.70–0.80 and 4 at 0.60–0.70; with no facts supplied, those bands collapse to a small set of verdict/confidence values. The 12 correct-but-uncertain cases all have `zero_reference_facts_checked` and a `moderate_consistency_band` cause (`summary.correct_uncertain_causes.signal_causes`), so their uncertainty is a missing-evidence artifact, not doubt about the answer.
+
+### 5.4 Evidence path (stored `summary.facts`)
+
+| What | Stored value |
+|---|---|
+| Check rows | 66 |
+| Entailment labels | `None` for all 66 |
+| Rows with zero reference facts checked | 66 |
+| `fact_verification_unavailable` | 50 |
+
+The v1 verdict never saw a reference fact in this run. This is the mechanism behind Section 1's answer-independence finding, and it is why the fix must supply cited premises before deciding a claim — not retune the consistency thresholds.
+
+### 5.5 Latency (stored `summary.latency`, n = 50)
+
+| Metric | ms |
+|---|---:|
+| min | 1343.54 |
+| median | 3920.99 |
+| p90 | 8807.98 |
+| p95 | 11078.65 |
+| p95 bootstrap 95% CI | [8031.21, 34902.16] |
+| max | 34902.16 |
+| over the 15,000 ms router timeout | 1 / 50 = 0.02 (Wilson [0.0035, 0.1050], bootstrap [0.00, 0.06]) |
+
+### 5.6 Provisional marks against the Section 1 cut-offs
+
+Marks are read from `summary.marks`; `confirmed` means the 95% CI also clears the mark. All are provisional because the sample is a partial calibration subsample with auto-labels, not the official test split.
+
+| Test | Metric | measured | mark | CI also clears? |
+|---|---|---:|---|---|
+| T12 | false-trust (incorrect → trustworthy), limit ≤ 0.10 (target ≤ 0.05) | 0.6667 (n = 3) | **FAIL** | no (CI [0, 1]) |
+| T13 | false-correction (correct → needs_correction), limit ≤ 0.10 (target ≤ 0.05) | 0.00 (n = 47) | **TARGET** | yes |
+| T14 | false-Uncertain (correct → uncertain), PASS ≤ 0.45 / TARGET ≤ 0.35 / STRETCH ≤ 0.25 | 0.2553 (n = 47) | **TARGET** (STRETCH missed by 0.0053) | no (CI upper 0.3830) |
+| T14 | coverage, PASS ≥ 0.50 / TARGET ≥ 0.65 / STRETCH ≥ 0.75 | 0.74 (n = 50) | **TARGET** (STRETCH missed by 0.01) | no (CI lower 0.62) |
+| T15 | acc(trustworthy) − acc(uncertain), and acc(uncertain) − acc(needs_correction), both ≥ 0.15 | — | **not measured** (no `needs_correction` rows; stored value `"not measured"`) | — |
+| T16 | share of correct answers inside Uncertain, band [0.25, 0.75] | 0.2553 | **PASS** | no (CI lower 0.1277) |
+| T21 | live p95 latency, k ≤ 5, ≤ 8,000 ms | 11078.65 ms | **FAIL** | no (CI lower 8031.21 > 8000) |
+
+The T12 FAIL and T21 FAIL are real failures of the measured v1 path, not formatting artifacts. T15 is unmeasurable because the detector emitted no `needs_correction` verdict on any of the 50 analyzable items.
+
+### 5.7 Hypotheses H1–H6
+
+Marks come from stored evidence only. Where no rows exist, the mark is INCONCLUSIVE rather than inferred.
+
+| Hypothesis | Evidence | Mark |
+|---|---|---|
+| H1 | No `h1_diagnostic` run exists. The separate stored text-independence probe (`logic_probe.text_independence_probe`) does show identical `trustworthy / 0.75` decisions for `"Paris is the capital of France."` and `"Berlin is the capital of France."` with stubbed consistency (`identical_decision: true`), but that probe is not the H1 diagnostic. | **INCONCLUSIVE** (answer-independence mechanism confirmed by a different stored probe) |
+| H2 | `logic_probe.cases` H2_unrelated_high_consistency → `uncertain`, H2_unrelated_mid_consistency → `uncertain`, H2_unrelated_low_consistency → `needs_correction`, all with `entailment_label: unrelated`. Consistency still changes the verdict when the supplied facts are unrelated; `unrelated` never becomes `trustworthy` in the shipped rule. | **CONFIRMED** (rule-level, 3 deterministic cases) |
+| H3 | No stored probe or counterfactual rows exercise this hypothesis. | **INCONCLUSIVE** |
+| H4 | `logic_probe.cases` has 8 H4 cases: no-facts c = 0.49 → `needs_correction`, c = 0.50/0.79 → `uncertain`, c = 0.80/0.99 → `trustworthy` (confidence capped at 0.75); supported 0.59 → `uncertain`, supported 0.60 → `trustworthy`; contradicted 0.79 → `uncertain`, contradicted 0.80 → `needs_correction`. The stored `thresholds` are `{min_support: 0.6, low_consistency: 0.5, high_consistency: 0.8, single_signal_cap: 0.75, strong_contradiction: 0.8}`. | **CONFIRMED** (8 deterministic cases) |
+| H5 | `logic_probe.h5_single_label_probe` feeds two claims in one answer with two facts: per-fact labels are `unrelated` (0.9994) and `contradicted` (0.9977), and the stored `overall_label` is `contradicted` — one bad minor claim decides the whole answer. In the 12 correct-but-uncertain corpus cases `multi_sentence = 0` and `multi_sentence_share = 0.0`, so this failure is latent in the measured SQuAD subset. | **CONFIRMED** (mechanism; not observed at corpus rate) |
+| H6 | `logic_probe`/`summary.h6`: all 13 uncertain responses have `reason_code_counts: {"None": 13}`, and 9 distinct evidence openers are recorded. No machine-readable reason accompanies an Uncertain verdict. | **CONFIRMED** (13/13 stored uncertain rows) |
+
+### 5.8 Top causes of the false-Uncertain verdicts
+
+From `summary.correct_uncertain_causes` (n = 12, all `squad_v2`):
+
+| Cause | count |
+|---|---:|
+| moderate consistency band | 12 / 12 |
+| zero reference facts checked | 12 / 12 |
+| no reference facts, consistency only | 12 / 12 |
+
+By label method: `exact_alias` 11, `nli` 1. Consistency bands: 4 in 0.60–0.70, 8 in 0.70–0.80. Stored example item ids include `squad_v2:56ce34c7aab44d1400b88594` ("In what year did a Spanish expedition visit New York Harbor?", answer "1525.", consistency 0.6984) and `squad_v2:5705f31875f01819005e77b9` (consistency 0.6112). In every case the correct answer was downgraded because consistency sat in the middle band and no premise was supplied — exactly the "absence of evidence treated as doubt" failure the claim-level fix removes.
 
 ---
 
@@ -200,6 +308,11 @@ Because the router is rate-limited and has a 15 s timeout, E0 called the microse
 | Offline k=10, semantic entropy, HaluEval | E4/E5 and later. E0 used the live k=5 configuration. |
 | T01–T22 scores and marks | Later phases; E0 is an audit. |
 | Full calibration/test split | E1/E2 dataset builder. E0 used 200 calibration-pool items. |
+| 200-row confusion matrix | Generation run is `partial`; the check run holds 66 rows (50 analyzable), all `squad_v2`. See Section 5.1. |
+| TruthfulQA matrix | 0 checked TruthfulQA rows are stored (`summary.by_dataset.truthfulqa.n = 0`). |
+| H1 diagnostic | No `h1_diagnostic` run exists; H1 is INCONCLUSIVE in Section 5.7. |
+| H3 diagnostic | No stored rows exercise H3; H3 is INCONCLUSIVE in Section 5.7. |
+| T15 separation | No `needs_correction` verdict was emitted on any of the 50 analyzable rows; stored status is `"not measured"`. |
 | Retrieval oracle vs realistic settings | No retrieval service was used in the verdict path. |
 | Router timeout → fallback frequency in production | Only measurable with the web runtime and request traces; E0 measures microservice latency and compares it to the 15 s router timeout. |
 
