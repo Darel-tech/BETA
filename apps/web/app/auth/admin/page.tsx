@@ -69,7 +69,8 @@ function AdminLoginForm() {
     <AuthBackground>
       <div className="mx-auto max-w-lg">
         <BrandLogo />
-        <AuthCard className="bk-card--warning">
+        <div className="bk-card--warning">
+        <AuthCard>
           <p className="bk-eyebrow mb-2">ADMIN CONSOLE</p>
           <h1 className="text-2xl font-black text-[var(--bk-ink)]">Administrator sign in</h1>
           <p className="mt-1 text-xs text-[var(--bk-muted)]">
@@ -91,7 +92,6 @@ function AdminLoginForm() {
               onChange={(v) => setAdmin((p) => ({ ...p, username: v }))}
               icon={<IconUser />}
               disabled={loading}
-              autoComplete="username"
             />
             <AuthInput
               type={showPw ? "text" : "password"}
@@ -105,7 +105,6 @@ function AdminLoginForm() {
                 </button>
               }
               disabled={loading}
-              autoComplete="current-password"
             />
             <AuthInput
               type={showKey ? "text" : "password"}
@@ -119,7 +118,6 @@ function AdminLoginForm() {
                 </button>
               }
               disabled={loading}
-              autoComplete="off"
             />
 
             <AuthButton type="submit" loading={loading} variant="secondary">
@@ -132,6 +130,7 @@ function AdminLoginForm() {
             Regular accounts are rejected by the server.
           </p>
         </AuthCard>
+        </div>
       </div>
     </AuthBackground>
   );

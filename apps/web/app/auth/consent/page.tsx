@@ -11,7 +11,8 @@ import {
 export default function ConsentPage() {
   return (
     <AuthBackground>
-      <AuthCard className="mx-auto w-full max-w-lg">
+      <div className="mx-auto w-full max-w-lg">
+      <AuthCard>
         <div className="mb-4 flex items-center gap-3">
           <div className="bk-frame--thin grid h-10 w-10 place-items-center border bg-[var(--bk-success-soft)] text-[var(--bk-success-text)]">
             <svg className="h-5 w-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" aria-hidden="true">
@@ -46,6 +47,7 @@ export default function ConsentPage() {
           </Link>
         </div>
       </AuthCard>
+      </div>
     </AuthBackground>
   );
 }
