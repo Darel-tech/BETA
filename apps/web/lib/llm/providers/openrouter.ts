@@ -87,7 +87,13 @@ export class OpenRouterProvider implements LLMProvider {
         const text = data?.choices?.[0]?.message?.content?.trim() ?? "";
         if (text) {
           setCachedPrompt(this.name, candidate, prompt, text);
-          return { text, model: candidate, provider: this.name, cached: false };
+          // Prefer the model id actually returned by OpenRouter. The candidate
+          // is only a fallback when the response omits it.
+          const reportedModel = typeof data?.model === "string" && data.model.trim() ? data.model.trim() : candidate;
+          const reportedProvider = typeof data?.provider === "string" && data.provider.trim()
+            ? `${this.name} · ${data.provider.trim()}`
+            : this.name;
+          return { text, model: reportedModel, provider: reportedProvider, cached: false };
         }
       } catch (err) {
         lastError = err instanceof Error ? err : new Error(String(err));

@@ -85,11 +85,18 @@ export async function generateResilient(
         const text = (result.text ?? "").trim();
         if (!text) throw new Error("empty response");
 
+        const firstChoice = generationOrder(preferredModel)[0];
+        const switchedProvider = key !== firstChoice;
+        const retriedSameProvider = attempts.some((attempt) => attempt.startsWith(`${provider.name} attempt`));
         return {
           ...result,
           text,
           attempts,
-          fallback_notice: attempts.length ? `Fallback used: ${provider.name}` : null,
+          fallback_notice: switchedProvider
+            ? `Fallback used: ${provider.name}`
+            : retriedSameProvider
+              ? `Retry succeeded with ${provider.name}`
+              : null,
           mode: "inprocess",
         };
       } catch (error) {

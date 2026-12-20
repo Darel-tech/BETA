@@ -20,14 +20,30 @@ import { consumeApiToken, rateLimitHeaders, rateLimitResponse } from "@/lib/rate
 import { logCheckRun } from "@/lib/telemetry";
 import { createGenerationUsageProof } from "@/lib/telemetry/usage-proof";
 import { generateResilient, safeErrorMessage } from "@/lib/llm/resilient";
+import { modelIdentity, plain } from "@/lib/accuracy/textclean";
+import { extractClaimStances, type ClaimExtraction } from "@/lib/accuracy/claims";
+import {
+  classifyClaim,
+  confidenceLabel,
+  filterEntities,
+  independentModels,
+  isCheckable,
+  modelConfidence,
+  routeQuestion,
+  STATUS_TEXT,
+  summarize,
+} from "@/lib/accuracy/verdict";
 import {
   activeDetector,
+  citedRetrievalFacts,
   extractEntities,
   isPromptEcho,
+  notCheckableResult,
   retrievalFacts,
   runFirewallCheck,
   serviceReachable,
   toFactDetails,
+  type ClaimVerdict,
   type FactDetail,
 } from "@/lib/firewall";
 
@@ -76,15 +92,44 @@ interface ModelResult {
   mode: "microservice" | "inprocess" | "unavailable";
   fallback_notice?: string | null;
   error?: string;
+  /** Additive, claim-level verdicts. The frozen fields above remain unchanged. */
+  claim_verdicts?: ClaimVerdict[];
+  question_type?: string;
+  verdict_label?: string;
+  verdict_status?:
+    | "all_verified"
+    | "likely_correct"
+    | "unconfirmed_claims"
+    | "hallucination_detected"
+    | "no_claims"
+    | "not_checkable";
+  verdict_text?: string;
+  confidence_label?: string;
+}
+
+interface AgreementClaim {
+  text: string;
+  stances: Record<string, string>;
+  evidence: "supported" | "contradicted" | "insufficient";
+  verdict: string;
+  trust: number;
 }
 
 interface Agreement {
   available: boolean;
-  method: "nli" | "lexical" | "unavailable";
+  method: "claim_stances" | "nli" | "not_checkable" | "unavailable";
   all_agree: boolean;
   majority_answer_cluster: string;
   outliers: string[];
+  /** Fraction of claims all independent voters asserted; never a Jaccard score. */
   score: number | null;
+  model_identities: Record<string, string | null>;
+  duplicates: Record<string, string>;
+  duplicate_notice?: string | null;
+  claims: AgreementClaim[];
+  summary?: { status: string; label: string; trust: number | null };
+  /** Debug-only lexical similarity; never used to choose a verdict. */
+  lexical_debug?: number | null;
 }
 
 function serviceHeaders() {
@@ -101,6 +146,197 @@ async function fetchWithTimeout(url: string, init: RequestInit, timeoutMs: numbe
   } finally {
     clearTimeout(timer);
   }
+}
+
+// ── Additive verdict/identity helpers ─────────────────────────────────────────
+
+interface SharedAnalysis {
+  questionType: string;
+  facts: FactDetail[];
+  extraction: ClaimExtraction;
+  claimVerdicts: ClaimVerdict[];
+  summary: ReturnType<typeof summarize>;
+  identities: Record<string, string | null>;
+  duplicates: Record<string, string>;
+}
+
+function identitiesFromGenerated(
+  generated: Array<{ model: string; data: Generated | null }>
+): Record<string, string | null> {
+  const identities: Record<string, string | null> = {};
+  for (const item of generated) {
+    identities[item.model] = item.data ? modelIdentity(item.data.model || item.data.provider) : null;
+  }
+  return identities;
+}
+
+function duplicateNoticeFor(model: string, duplicates: Record<string, string>): string | null {
+  return duplicates[model] ? `Counted once: same model as ${duplicates[model]}.` : null;
+}
+
+function annotateResultIdentity(
+  result: ModelResult,
+  identities: Record<string, string | null>,
+  duplicates: Record<string, string>
+): ModelResult {
+  const notice = duplicateNoticeFor(result.model, duplicates);
+  if (!notice && !identities[result.model]) return result;
+  return {
+    ...result,
+    fallback_notice: [result.fallback_notice, notice].filter(Boolean).join(" ") || null,
+    signals: {
+      ...(result.signals ?? {}),
+      ...(identities[result.model] ? { model_identity: identities[result.model] } : {}),
+      ...(duplicates[result.model] ? { duplicate_of: duplicates[result.model] } : {}),
+    },
+  };
+}
+
+function pendingResult(
+  generated: Generated,
+  model: string,
+  question: string,
+  identities: Record<string, string | null>,
+  duplicates: Record<string, string>
+): ModelResult {
+  return annotateResultIdentity({
+    model,
+    provider: generated.provider,
+    model_name: generated.model,
+    answer: generated.answer,
+    verdict: null,
+    confidence: null,
+    evidence: [],
+    evidenceItems: [],
+    signalList: [],
+    corrected_answer: null,
+    used_facts: [],
+    used_fact_details: [],
+    retrieved_facts: [],
+    reference_facts: [],
+    reference_fact_details: [],
+    entities: filterEntities(extractEntities(question, generated.answer)),
+    signals: {
+      generation_provider: generated.provider,
+      generation_model: generated.model,
+      generation_attempts: generated.attempts,
+    },
+    latency_ms: generated.latency_ms,
+    stages: [{
+      name: "generation",
+      status: "completed",
+      latency_ms: generated.latency_ms,
+      details: generated.fallback_notice ? { fallback: generated.fallback_notice } : undefined,
+    }],
+    retrieval_error: null,
+    verification_status: "pending",
+    mode: generated.mode,
+    fallback_notice: generated.fallback_notice,
+  }, identities, duplicates);
+}
+
+function buildSharedAnalysis(
+  extraction: ClaimExtraction,
+  questionType: string,
+  facts: FactDetail[],
+  identities: Record<string, string | null>,
+  duplicates: Record<string, string>
+): SharedAnalysis {
+  const claimVerdicts: ClaimVerdict[] = extraction.claims.map((claim) => {
+    const classified = classifyClaim(claim.evidence, claim.stances, {
+      duplicates,
+      timeSensitive: questionType === "time_sensitive",
+      questionType,
+    });
+    return {
+      claim: claim.text,
+      verdict: classified.verdict,
+      trust: classified.trust,
+      reason: claim.reason || "No cited premise.",
+      evidence_status: claim.evidence,
+      stances: claim.stances,
+    };
+  });
+  return {
+    questionType,
+    facts,
+    extraction,
+    claimVerdicts,
+    summary: summarize(claimVerdicts, questionType),
+    identities,
+    duplicates,
+  };
+}
+
+function applySharedAnalysis(result: ModelResult, analysis: SharedAnalysis): ModelResult {
+  const confidence = modelConfidence(analysis.claimVerdicts, result.model);
+  return {
+    ...result,
+    claim_verdicts: analysis.claimVerdicts,
+    question_type: analysis.questionType,
+    verdict_label: analysis.summary.label,
+    verdict_status: analysis.summary.status,
+    verdict_text: analysis.summary.label,
+    confidence_label: confidenceLabel(confidence),
+    confidence: confidence == null ? 0 : confidence / 100,
+    signals: {
+      ...(result.signals ?? {}),
+      claim_agreement_method: "claim_stances",
+      claims_checked: analysis.claimVerdicts.length,
+      model_confidence_label: confidenceLabel(confidence),
+    },
+  };
+}
+
+function notCheckableModelResult(
+  generated: Generated,
+  model: string,
+  question: string,
+  questionType: string,
+  identities: Record<string, string | null>,
+  duplicates: Record<string, string>
+): ModelResult {
+  const detection = notCheckableResult(questionType, model, [
+    {
+      name: "question_routing",
+      status: "completed",
+      details: { question_type: questionType, checkable: false },
+    },
+  ]);
+  const pending = pendingResult(generated, model, question, identities, duplicates);
+  return {
+    ...pending,
+    verdict: detection.verdict,
+    confidence: detection.confidence,
+    evidence: detection.evidence,
+    evidenceItems: detection.evidenceItems,
+    signalList: detection.signalList,
+    entities: [],
+    corrected_answer: null,
+    used_facts: [],
+    used_fact_details: [],
+    retrieved_facts: [],
+    reference_facts: [],
+    reference_fact_details: [],
+    stages: [
+      ...pending.stages,
+      ...detection.stages,
+      { name: "grounded_correction", status: "skipped", details: { reason: "not_checkable" } },
+    ],
+    retrieval_error: null,
+    verification_status: "complete",
+    claim_verdicts: [],
+    question_type: detection.question_type,
+    verdict_label: detection.verdict_label,
+    verdict_status: detection.verdict_status,
+    verdict_text: detection.verdict_text,
+    confidence_label: detection.confidence_label,
+    signals: {
+      ...(pending.signals ?? {}),
+      ...(detection.signals ?? {}),
+      pipeline_mode: "question_routing",
+    },
+  };
 }
 
 // ── Generation ────────────────────────────────────────────────────────────────
@@ -222,13 +458,23 @@ async function retrievalWarning(): Promise<string | null> {
 async function verifyInProcess(
   generated: Generated,
   question: string,
-  model: string
+  model: string,
+  retrievalDetails: FactDetail[] = []
 ): Promise<ModelResult> {
   const started = Date.now();
   const result = await runFirewallCheck({
     question,
     answer: generated.answer,
     source: model,
+    generation: {
+      answer: generated.answer,
+      provider: generated.provider,
+      model: generated.model,
+      latency_ms: generated.latency_ms,
+      input_tokens: null,
+      output_tokens: null,
+    },
+    retrievalDetails,
   });
 
   return {
@@ -274,7 +520,8 @@ async function verifyInProcess(
 async function verifyMicroservice(
   generated: Generated,
   question: string,
-  model: string
+  model: string,
+  retrievalDetails: FactDetail[] = []
 ): Promise<ModelResult> {
   const started = Date.now();
   const detectorUrl = model === "local-gemma" ? INTERPRETABILITY_URL : BLACKBOX_URL;
@@ -292,8 +539,10 @@ async function verifyMicroservice(
     throw new Error(typeof detail === "string" ? detail : "Detector failed.");
   }
 
-  const facts = await retrievalFacts(question, data.entities ?? extractEntities(question, generated.answer));
-  const factDetails = toFactDetails(facts);
+  const factDetails = retrievalDetails.length
+    ? retrievalDetails
+    : toFactDetails(await retrievalFacts(question, data.entities ?? extractEntities(question, generated.answer)));
+  const facts = factDetails.map((detail) => detail.fact);
   const evidence: string[] = Array.isArray(data.evidence)
     ? data.evidence.filter(
         (item: unknown): item is string => typeof item === "string" && !isPromptEcho(item)
@@ -314,7 +563,9 @@ async function verifyMicroservice(
   return {
     model,
     provider: generated.provider,
-    model_name: typeof data.model === "string" ? data.model : generated.model,
+    // The detector response model is a different service; never relabel the
+    // generated answer with it. Keep the identity reported by generation.
+    model_name: generated.model,
     answer: generated.answer,
     verdict: (data.verdict as Verdict | undefined) ?? null,
     confidence: typeof data.confidence === "number" ? data.confidence : null,
@@ -333,6 +584,7 @@ async function verifyMicroservice(
       generation_provider: generated.provider,
       generation_model: generated.model,
       generation_attempts: generated.attempts,
+      detector_model: typeof data.model === "string" ? data.model : null,
       pipeline_mode: "microservice",
     },
     latency_ms: generated.latency_ms + (Date.now() - started),
@@ -365,14 +617,15 @@ function fallbackStage(attempts: string[], status: "completed" | "unavailable"):
 async function verifyGenerated(
   generated: Generated,
   question: string,
-  model: string
+  model: string,
+  retrievalDetails: FactDetail[] = []
 ): Promise<ModelResult> {
   const attempts: string[] = [];
   const detectorMode = await activeDetector(model);
 
   if (detectorMode === "microservice") {
     try {
-      return await verifyMicroservice(generated, question, model);
+      return await verifyMicroservice(generated, question, model, retrievalDetails);
     } catch (err) {
       attempts.push(`Detector service unavailable: ${safeErrorMessage(err)}`);
     }
@@ -381,7 +634,7 @@ async function verifyGenerated(
   const fallbackNotice = [generated.fallback_notice, ...attempts].filter(Boolean).join(" · ") || null;
 
   try {
-    const result = await verifyInProcess(generated, question, model);
+    const result = await verifyInProcess(generated, question, model, retrievalDetails);
     return {
       ...result,
       fallback_notice: fallbackNotice,
@@ -416,79 +669,154 @@ async function verifyGenerated(
 
 // ── Agreement ─────────────────────────────────────────────────────────────────
 
-async function computeAgreement(answers: Array<{ model: string; answer: string }>): Promise<Agreement> {
-  if (answers.length < 2) {
-    return {
-      available: false,
-      method: "unavailable",
-      all_agree: false,
-      majority_answer_cluster: answers[0]?.answer.slice(0, 120) ?? "",
-      outliers: [],
-      score: null,
-    };
-  }
-
-  if (BLACKBOX_URL && await serviceReachable(BLACKBOX_URL)) {
-    try {
-      const res = await fetchWithTimeout(`${BLACKBOX_URL.replace(/\/$/, "")}/entail`, {
-        method: "POST",
-        headers: serviceHeaders(),
-        body: JSON.stringify({ answers }),
-      }, 10_000);
-      if (res.ok) {
-        const data = await res.json();
-        return {
-          available: true,
-          method: "nli",
-          all_agree: Boolean(data.all_agree),
-          majority_answer_cluster: data.majority_cluster ?? answers[0].answer.slice(0, 120),
-          outliers: Array.isArray(data.outliers) ? data.outliers : [],
-          score: typeof data.score === "number" ? data.score : null,
-        };
-      }
-    } catch {
-      // fall through to lexical agreement
+function lexicalDebug(results: ModelResult[]): number | null {
+  const sets = results
+    .filter((result) => result.answer)
+    .map((result) => new Set(
+      plain(result.answer as string)
+        .toLowerCase()
+        .replace(/[^a-z0-9\s]/g, " ")
+        .split(/\s+/)
+        .filter((word) => word.length > 3)
+    ));
+  if (sets.length < 2) return null;
+  let min = 1;
+  for (let i = 0; i < sets.length; i += 1) {
+    for (let j = i + 1; j < sets.length; j += 1) {
+      const intersection = [...sets[i]].filter((word) => sets[j].has(word)).length;
+      const union = new Set([...sets[i], ...sets[j]]).size || 1;
+      min = Math.min(min, intersection / union);
     }
   }
+  return Number(min.toFixed(3));
+}
 
-  const tokenize = (text: string) => new Set(
-    text.toLowerCase().replace(/[^a-z0-9\s]/g, " ").split(/\s+/).filter((word) => word.length > 3)
-  );
-  const jaccard = (a: Set<string>, b: Set<string>) => {
-    const intersection = [...a].filter((word) => b.has(word)).length;
-    const union = new Set([...a, ...b]).size;
-    return union ? intersection / union : 0;
-  };
-  const sets = answers.map((item) => tokenize(item.answer));
-  let minSim = 1;
-  for (let i = 0; i < sets.length; i += 1) {
-    for (let j = i + 1; j < sets.length; j += 1) minSim = Math.min(minSim, jaccard(sets[i], sets[j]));
+function computeAgreement(
+  results: ModelResult[],
+  input: {
+    questionType: string;
+    identities: Record<string, string | null>;
+    duplicates: Record<string, string>;
+    analysis?: SharedAnalysis;
   }
-  const allAgree = minSim >= 0.25;
-  const averages = sets.map((set, index) => ({
-    model: answers[index].model,
-    score: sets.reduce((sum, other, otherIndex) =>
-      otherIndex === index ? sum : sum + jaccard(set, other), 0) / (sets.length - 1),
-  })).sort((a, b) => a.score - b.score);
-  const majorityIndex = sets
-    .map((set, index) => ({
-      index,
-      score: sets.reduce((sum, other, otherIndex) =>
-        otherIndex === index ? sum : sum + jaccard(set, other), 0) / (sets.length - 1),
-    }))
-    .sort((a, b) => b.score - a.score)[0]?.index ?? 0;
+): Agreement {
+  const { questionType, identities, duplicates, analysis } = input;
+  const { kept } = independentModels(identities);
+  const independentResults = results.filter((result) => kept.includes(result.model) && result.answer);
+  const majorityAnswer = independentResults[0]?.answer ?? results.find((result) => result.answer)?.answer ?? "";
+  const duplicateNotice = Object.entries(duplicates)
+    .map(([source, original]) => `${source}: Counted once: same model as ${original}.`)
+    .join(" ") || null;
+  const base: Agreement = {
+    available: false,
+    method: "unavailable",
+    all_agree: false,
+    majority_answer_cluster: majorityAnswer.slice(0, 120),
+    outliers: [],
+    score: null,
+    model_identities: identities,
+    duplicates,
+    duplicate_notice: duplicateNotice,
+    claims: [],
+    lexical_debug: null,
+  };
+
+  if (!isCheckable(questionType)) {
+    return {
+      ...base,
+      method: "not_checkable",
+      majority_answer_cluster: "Nothing to fact-check.",
+      summary: { status: "not_checkable", label: STATUS_TEXT.not_checkable, trust: null },
+    };
+  }
+  if (independentResults.length < 2) return base;
+
+  const claims: AgreementClaim[] = analysis?.claimVerdicts.length
+    ? analysis.claimVerdicts.map((claim) => ({
+        text: claim.claim,
+        stances: claim.stances ?? {},
+        evidence: claim.evidence_status,
+        verdict: claim.verdict,
+        trust: claim.trust,
+      }))
+    : dedupeClaims(results.flatMap((result) => (result.claim_verdicts ?? []).map((claim) => ({
+        text: claim.claim,
+        stances: claim.stances ?? { [result.model]: "asserts" },
+        evidence: claim.evidence_status,
+        verdict: claim.verdict,
+        trust: claim.trust,
+      }))));
+  if (!claims.length) return { ...base, lexical_debug: lexicalDebug(independentResults) };
+
+  const checks = claims.map((claim) => {
+    const votes = Object.entries(claim.stances).filter(([source]) => kept.includes(source));
+    const asserting = votes.filter(([, stance]) => stance === "asserts").map(([source]) => source);
+    const contradicting = votes.filter(([, stance]) => stance === "contradicts").map(([source]) => source);
+    return { claim, asserting, contradicting, agreed: asserting.length >= 2 && contradicting.length === 0 };
+  });
+  const agreed = checks.filter((check) => check.agreed).length;
+  const outliers = independentResults
+    .filter((result) => checks.some((check) => check.contradicting.includes(result.model) && check.asserting.length >= 2))
+    .map((result) => result.model);
 
   return {
+    ...base,
     available: true,
-    method: "lexical",
-    all_agree: allAgree,
-    majority_answer_cluster: answers[majorityIndex].answer.slice(0, 120),
-    outliers: allAgree ? [] : averages.slice(0, 1).filter((item) => item.score < 0.25).map((item) => item.model),
-    score: Number(minSim.toFixed(3)),
+    method: analysis ? "claim_stances" : "nli",
+    all_agree: agreed === claims.length,
+    majority_answer_cluster: claims[0]?.text.slice(0, 120) ?? majorityAnswer.slice(0, 120),
+    outliers,
+    score: Number((agreed / claims.length).toFixed(3)),
+    claims,
+    summary: analysis
+      ? { status: analysis.summary.status, label: analysis.summary.label, trust: analysis.summary.trust }
+      : undefined,
+    lexical_debug: lexicalDebug(independentResults),
   };
 }
 
-// ── Stream + JSON handlers ────────────────────────────────────────────────────
+function dedupeClaims(claims: AgreementClaim[]): AgreementClaim[] {
+  const seen = new Set<string>();
+  return claims.filter((claim) => {
+    const key = claim.text.trim().toLowerCase();
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+}
+
+/**
+ * One retrieval + one structured claim extraction per compare request. The
+ * same cited passages and stances are then reused by every lane, so duplicate
+ * models cannot manufacture extra agreement and Jaccard never picks a verdict.
+ */
+async function prepareSharedContext(
+  generated: Array<{ model: string; data: Generated | null }>,
+  question: string,
+  questionType: string,
+  identities: Record<string, string | null>,
+  duplicates: Record<string, string>
+): Promise<{ facts: FactDetail[]; analysis?: SharedAnalysis }> {
+  if (!isCheckable(questionType)) return { facts: [] };
+  const answers = generated
+    .filter((item): item is { model: string; data: Generated } => Boolean(item.data))
+    .map((item) => ({ source: item.model, text: item.data.answer }));
+  if (answers.length < 1) return { facts: [] };
+
+  const combined = answers.map((answer) => answer.text).join(" ");
+  const facts = await citedRetrievalFacts({
+    question,
+    answer: combined,
+    entities: filterEntities(extractEntities(question, combined)),
+    questionType,
+  });
+  const extraction = await extractClaimStances({ question, answers, questionType, facts });
+  if (!extraction.claims.length && !extraction.available) return { facts };
+  return {
+    facts,
+    analysis: buildSharedAnalysis(extraction, questionType, facts, identities, duplicates),
+  };
+}
 
 function streamComparison(question: string, models: string[], limitHeaders: Record<string, string>) {
   const encoder = new TextEncoder();
@@ -521,10 +849,17 @@ function streamComparison(question: string, models: string[], limitHeaders: Reco
           }
         }));
 
+        // Identity is known from the API responses now, so generated events and
+        // every later result carry the same duplicate notice.
+        const questionType = routeQuestion(question);
+        const identities = identitiesFromGenerated(generated);
+        const { duplicates } = independentModels(identities);
+        const sharedPromise = prepareSharedContext(generated, question, questionType, identities, duplicates);
+
         // Emit answers as soon as they arrive, then verify in parallel.
         const verification = generated.map(async ({ model, data, error }) => {
           if (!data) {
-            const result = errorResult(model, error ?? "Generation failed.", 0);
+            const result = annotateResultIdentity(errorResult(model, error ?? "Generation failed.", 0), identities, duplicates);
             send({ type: "result", result });
             after(() => logCheckRun({
               source: model,
@@ -536,45 +871,18 @@ function streamComparison(question: string, models: string[], limitHeaders: Reco
             return result;
           }
 
-          send({
-            type: "generated",
-            result: {
-              model,
-              provider: data.provider,
-              model_name: data.model,
-              answer: data.answer,
-              verdict: null,
-              confidence: null,
-              evidence: [],
-              evidenceItems: [],
-              signalList: [],
-              corrected_answer: null,
-              used_facts: [],
-              used_fact_details: [],
-              retrieved_facts: [],
-              reference_facts: [],
-              reference_fact_details: [],
-              entities: extractEntities(question, data.answer),
-              signals: {
-                generation_provider: data.provider,
-                generation_attempts: data.attempts,
-              },
-              latency_ms: data.latency_ms,
-              stages: [{
-                name: "generation",
-                status: "completed",
-                latency_ms: data.latency_ms,
-                details: data.fallback_notice ? { fallback: data.fallback_notice } : undefined,
-              }],
-              retrieval_error: null,
-              verification_status: "pending",
-              mode: data.mode,
-              fallback_notice: data.fallback_notice,
-            } satisfies ModelResult,
-          });
+          const pending = pendingResult(data, model, question, identities, duplicates);
+          send({ type: "generated", result: pending });
           send({ type: "checking", model });
 
-          const result = await verifyGenerated(data, question, model);
+          const shared = await sharedPromise;
+          const verified = isCheckable(questionType)
+            ? await verifyGenerated(data, question, model, shared.facts)
+            : notCheckableModelResult(data, model, question, questionType, identities, duplicates);
+          const annotated = annotateResultIdentity(verified, identities, duplicates);
+          const result = shared.analysis && isCheckable(questionType)
+            ? applySharedAnalysis(annotated, shared.analysis)
+            : annotated;
           send({ type: "result", result });
           after(() => logCheckRun({
             source: model,
@@ -587,9 +895,8 @@ function streamComparison(question: string, models: string[], limitHeaders: Reco
         });
 
         const results = await Promise.all(verification);
-        const agreement = await computeAgreement(
-          results.filter((item) => item.answer).map((item) => ({ model: item.model, answer: item.answer as string }))
-        );
+        const shared = await sharedPromise;
+        const agreement = computeAgreement(results, { questionType, identities, duplicates, analysis: shared.analysis });
         send({ type: "complete", agreement, total_latency_ms: Date.now() - started });
         if (!cancelled) controller.close();
       })().catch((err) => {
@@ -648,15 +955,25 @@ export async function POST(request: Request) {
       return { model, data: null, error: safeErrorMessage(err) };
     }
   }));
+  const questionText = question.trim();
+  const questionType = routeQuestion(questionText);
+  const identities = identitiesFromGenerated(generated);
+  const { duplicates } = independentModels(identities);
+  const shared = await prepareSharedContext(generated, questionText, questionType, identities, duplicates);
+
   const results = await Promise.all(generated.map(async ({ model, data, error }) => {
-    if (!data) return errorResult(model, error ?? "Generation failed.", 0);
-    return verifyGenerated(data, question, model);
+    if (!data) return annotateResultIdentity(errorResult(model, error ?? "Generation failed.", 0), identities, duplicates);
+    const verified = isCheckable(questionType)
+      ? await verifyGenerated(data, questionText, model, shared.facts)
+      : notCheckableModelResult(data, model, questionText, questionType, identities, duplicates);
+    const annotated = annotateResultIdentity(verified, identities, duplicates);
+    return shared.analysis && isCheckable(questionType)
+      ? applySharedAnalysis(annotated, shared.analysis)
+      : annotated;
   }));
-  const agreement = await computeAgreement(
-    results.filter((item) => item.answer).map((item) => ({ model: item.model, answer: item.answer as string }))
-  );
+  const agreement = computeAgreement(results, { questionType, identities, duplicates, analysis: shared.analysis });
   return NextResponse.json({
-    question,
+    question: questionText,
     results,
     agreement,
     total_latency_ms: Date.now() - started,

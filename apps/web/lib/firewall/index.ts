@@ -8,13 +8,16 @@
  */
 
 import { configuredCredential } from "@/lib/env";
+import { retrieveEvidence } from "../accuracy/retrieval";
+import { isCheckable, routeQuestion } from "../accuracy/verdict";
 import { correctAnswer } from "./correction";
-import { detectHallucination, extractEntities } from "./detector";
+import { detectHallucination, extractEntities, notCheckableResult } from "./detector";
 import { toFactDetails } from "./knowledge";
 import type { CheckResult, DetectorResult, FactDetail, GenerationResult } from "./types";
 
 export * from "./types";
-export { extractEntities, isPromptEcho } from "./detector";
+export { extractEntities, isPromptEcho, notCheckableResult } from "./detector";
+export { isCheckable, routeQuestion } from "../accuracy/verdict";
 export { selectReferenceFacts, toFactDetails } from "./knowledge";
 
 const INTERPRETABILITY_URL = process.env.INTERPRETABILITY_SERVICE_URL ?? "";
@@ -79,6 +82,34 @@ export async function retrievalFacts(question: string, entities: string[]): Prom
   }
 }
 
+/**
+ * Combine the retrieval microservice with open-domain cited passages. Both are
+ * skipped for non-checkable questions so a conversational prompt never causes
+ * an evidence lookup.
+ */
+export async function citedRetrievalFacts(options: {
+  question: string;
+  answer: string;
+  entities: string[];
+  questionType: string;
+}): Promise<FactDetail[]> {
+  const { question, answer, entities, questionType } = options;
+  if (!isCheckable(questionType)) return [];
+
+  const local = await retrievalFacts(question, entities);
+  const localDetails = toFactDetails(local).map((detail, index) => ({
+    ...detail,
+    id: `E${index + 1}`,
+  }));
+  const openDomain = await retrieveEvidence({
+    question,
+    answer,
+    entities,
+    maxPassages: 5,
+  });
+  return [...localDetails, ...openDomain].slice(0, 6);
+}
+
 /** Map correction citations (strings) back to source-attributed premises. */
 export function mapUsedFactDetails(usedFacts: string[], referenceDetails: FactDetail[]): FactDetail[] {
   const detailsByFact = new Map(referenceDetails.map((detail) => [detail.fact, detail]));
@@ -93,17 +124,79 @@ export async function runFirewallCheck(options: {
   answer: string;
   source: string;
   generation?: GenerationResult;
+  /** Reuse cited passages already retrieved for a compare request. */
+  retrievalDetails?: FactDetail[];
 }): Promise<CheckResult> {
   const started = Date.now();
   const { question, answer, source, generation } = options;
+  const questionType = routeQuestion(question);
 
-  const extraFacts = await retrievalFacts(question, extractEntities(question, answer));
+  // Route before extraction, retrieval and correction: a conversational or
+  // creative prompt has nothing to fact-check and must not call the LLM judge.
+  if (!isCheckable(questionType)) {
+    const detection = notCheckableResult(questionType, source, [
+      {
+        name: "question_routing",
+        status: "completed",
+        details: { question_type: questionType, checkable: false },
+      },
+    ]);
+    return {
+      ...detection,
+      question,
+      answer,
+      source,
+      corrected_answer: null,
+      used_facts: [],
+      used_fact_details: [],
+      reference_fact_details: detection.reference_fact_details,
+      total_latency_ms: Date.now() - started,
+      mode: "inprocess",
+      generation,
+      stages: [
+        ...detection.stages,
+        { name: "grounded_correction", status: "skipped", details: { reason: "not_checkable" } },
+      ],
+    };
+  }
+
+  const extraFacts = options.retrievalDetails ?? await citedRetrievalFacts({
+    question,
+    answer,
+    entities: extractEntities(question, answer),
+    questionType,
+  });
   const detection: DetectorResult = await detectHallucination({
     question,
     answer,
     source,
-    retrievalFacts: extraFacts,
+    retrievalDetails: extraFacts,
+    modelName: generation?.model ?? null,
+    judgeType: questionType,
   });
+
+  // The judge may reclassify a question as non-checkable; in that case keep the
+  // early result and do not spend more calls on correction.
+  if (!isCheckable(detection.question_type ?? questionType)) {
+    const skipped = notCheckableResult(detection.question_type ?? questionType, source, detection.stages);
+    return {
+      ...skipped,
+      question,
+      answer,
+      source,
+      corrected_answer: null,
+      used_facts: [],
+      used_fact_details: [],
+      reference_fact_details: [],
+      total_latency_ms: Date.now() - started,
+      mode: "inprocess",
+      generation,
+      stages: [
+        ...skipped.stages,
+        { name: "grounded_correction", status: "skipped", details: { reason: "not_checkable" } },
+      ],
+    };
+  }
 
   const correction = await correctAnswer({ question, answer, detection });
   const used_fact_details = mapUsedFactDetails(correction.used_facts, detection.reference_fact_details);

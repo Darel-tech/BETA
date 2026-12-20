@@ -35,10 +35,10 @@ import { selectReferenceFacts, toFactDetails, type ReferenceFact } from "./knowl
 import type {
   ClaimVerdict,
   DetectorResult,
+  FactDetail,
   FirewallEvidence,
   FirewallSignal,
   FirewallStage,
-  Verdict,
 } from "./types";
 
 const SAMPLE_COUNT = 3;
@@ -305,7 +305,7 @@ interface JudgeResult {
   items: ParsedJudgeItem[];
   questionType: string | null;
   latency_ms: number;
-  usedFacts: ReferenceFact[];
+  usedFacts: FactDetail[];
   available: boolean;
   error?: string;
 }
@@ -314,21 +314,20 @@ async function judgeClaims(
   question: string,
   answer: string,
   facts: ReferenceFact[],
-  extraFacts: string[],
+  extraFacts: FactDetail[],
   source: string,
   preliminaryType: QuestionType
 ): Promise<JudgeResult> {
   const started = Date.now();
   const claims = atomicClaims(answer);
-  const usedFacts = facts;
+  const usedFacts: FactDetail[] = [...toFactDetails(facts.map((fact) => fact.fact)), ...extraFacts];
   if (claims.length === 0) {
     return { items: [], questionType: null, latency_ms: 0, usedFacts, available: true };
   }
 
-  const premises = [
-    ...facts.map((fact, index) => `[F${index + 1}] ${fact.fact} (Source: ${fact.source})`),
-    ...extraFacts.map((fact, index) => `[E${index + 1}] ${fact}`),
-  ].join("\n");
+  const premises = usedFacts
+    .map((fact) => `[${fact.id}] ${fact.fact} (Source: ${fact.source})`)
+    .join("\n");
 
   const prompt = `Classify the QUESTION TYPE and extract only real-world, check-worthy claims from the ANSWER.
 Ignore statements about the chat, the assistant, opinions, greetings and markdown syntax.
@@ -352,7 +351,7 @@ Return JSON only, with this exact shape:
       "entities": ["named entities only"],
       "stances": {"${source}": "asserts"},
       "evidence": "supported|contradicted|insufficient",
-      "reason": "one short sentence naming the fact id (F1/E1) you relied on, or 'no cited premise'"
+      "reason": "one short sentence naming the exact citation id (F1/W1/D1) you relied on, or 'no cited premise'"
     }
   ]
 }
@@ -438,8 +437,8 @@ export interface DetectOptions {
   question: string;
   answer: string;
   source: string;
-  /** Reference facts from the real retrieval service, when available. */
-  retrievalFacts?: string[];
+  /** Cited reference passages from local, Wikipedia/Wikidata or web retrieval. */
+  retrievalDetails?: FactDetail[];
   /** Skip resampling (used when speed matters and consistency is not needed). */
   skipResampling?: boolean;
   /** Actual model identity reported by provider (for independence labeling). */
@@ -448,10 +447,10 @@ export interface DetectOptions {
   judgeType?: string | null;
 }
 
-function notCheckableResult(
+export function notCheckableResult(
   questionType: string,
   source: string,
-  stages: FirewallStage[]
+  stages: FirewallStage[] = []
 ): DetectorResult {
   return {
     verdict: "trustworthy",
@@ -501,9 +500,8 @@ function notCheckableResult(
 }
 
 export async function detectHallucination(options: DetectOptions): Promise<DetectorResult> {
-  const { question, source, retrievalFacts = [] } = options;
+  const { question, source, retrievalDetails = [] } = options;
   const answer = plain(options.answer);
-  const started = Date.now();
   const preliminaryType = routeQuestion(question, options.judgeType);
   const stages: FirewallStage[] = [];
 
@@ -517,7 +515,7 @@ export async function detectHallucination(options: DetectOptions): Promise<Detec
     question,
     answer,
     referenceFacts,
-    retrievalFacts,
+    retrievalDetails,
     source,
     preliminaryType
   );
@@ -582,7 +580,7 @@ export async function detectHallucination(options: DetectOptions): Promise<Detec
     });
   }
 
-  const hasReferencePremises = referenceFacts.length + retrievalFacts.length > 0;
+  const hasReferencePremises = referenceFacts.length + retrievalDetails.length > 0;
   const claimVerdicts: ClaimVerdict[] = judge.items.map((item) => {
     const evidence_status: ClaimVerdict["evidence_status"] =
       item.label === "SUPPORTED" ? "supported" : item.label === "CONTRADICTED" ? "contradicted" : "insufficient";
@@ -645,7 +643,7 @@ export async function detectHallucination(options: DetectOptions): Promise<Detec
     { label: "Entities extracted", value: entities.length, detail: entities.slice(0, 6).join(", ") || "No named entities found" },
     {
       label: "Reference premises",
-      value: referenceFacts.length + retrievalFacts.length,
+      value: referenceFacts.length + retrievalDetails.length,
       detail: hasReferencePremises ? "Independent facts used as NLI premises" : "No matching reference premises found",
       risk: false,
     },
@@ -676,11 +674,15 @@ export async function detectHallucination(options: DetectOptions): Promise<Detec
     contradicted_claims: contradicted.length,
     supported_claims: supported.length,
     unverifiable_claims: unverifiable.length,
-    reference_premises: referenceFacts.length + retrievalFacts.length,
+    reference_premises: referenceFacts.length + retrievalDetails.length,
     entity_count: entities.length,
   };
 
-  const referenceFactStrings = [...referenceFacts.map((fact) => fact.fact), ...retrievalFacts];
+  const referenceFactDetails = [
+    ...toFactDetails(referenceFacts.map((fact) => fact.fact)),
+    ...retrievalDetails,
+  ];
+  const referenceFactStrings = referenceFactDetails.map((fact) => fact.fact);
   if (options.modelName) signals.model_identity = options.modelName;
 
   return {
@@ -693,7 +695,7 @@ export async function detectHallucination(options: DetectOptions): Promise<Detec
     stages,
     entities,
     referenceFacts: referenceFactStrings,
-    reference_fact_details: toFactDetails(referenceFactStrings),
+    reference_fact_details: referenceFactDetails,
     claim_verdicts: claimVerdicts,
     question_type: questionTypeFinal,
     verdict_label: STATUS_TEXT[status],

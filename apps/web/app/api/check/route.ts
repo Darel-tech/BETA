@@ -22,7 +22,10 @@ import { logQueryCheck } from "@/lib/audit";
 import { consumeApiToken, rateLimitResponse } from "@/lib/rate-limit";
 import {
   activeDetector,
+  isCheckable,
   isPromptEcho,
+  notCheckableResult,
+  routeQuestion,
   runFirewallCheck,
   serviceReachable,
   toFactDetails,
@@ -179,6 +182,42 @@ export async function POST(request: NextRequest) {
   for (const key of ["input_tokens", "output_tokens", "cached_input_tokens"] as const) {
     const value = tokenCount(generationUsage?.[key]);
     if (value != null) generationDetails[`generation_${key}`] = value;
+  }
+
+  // Route before any detector, retrieval or NLI call. Conversational and
+  // creative prompts return "Nothing to fact-check" without evidence calls.
+  const questionText = String(question);
+  const questionType = routeQuestion(questionText);
+  if (!isCheckable(questionType)) {
+    const stages = [{
+      name: "question_routing",
+      status: "completed" as const,
+      details: { question_type: questionType, checkable: false },
+    }];
+    const detection = notCheckableResult(questionType, source, stages);
+    after(() => logCheckRun({
+      source,
+      verdict: detection.verdict,
+      confidence: detection.confidence,
+      latencyMs: Date.now() - requestStartedAt,
+      stages: detection.stages,
+    }));
+    return NextResponse.json({
+      ...detection,
+      question: questionText,
+      answer: text,
+      source,
+      corrected_answer: null,
+      used_facts: [],
+      used_fact_details: [],
+      reference_fact_details: [],
+      retrieval_error: null,
+      fallback_notice: null,
+      serviceStages: detection.stages,
+      signals: { ...detection.signals, ...generationDetails, pipeline_mode: "question_routing" },
+      latency_ms: Date.now() - requestStartedAt,
+      mode: "inprocess",
+    });
   }
 
   const mode = await activeDetector(source);

@@ -86,7 +86,9 @@ export class GroqProvider implements LLMProvider {
     if (!text) throw new Error("Groq returned an empty response.");
     setCachedPrompt(this.name, model, prompt, text);
 
-    return { text, model, provider: this.name, cached: false };
+    // Use the model id reported by the API response, never the config alias.
+    const reportedModel = typeof data?.model === "string" && data.model.trim() ? data.model.trim() : model;
+    return { text, model: reportedModel, provider: this.name, cached: false };
   }
 }
 
