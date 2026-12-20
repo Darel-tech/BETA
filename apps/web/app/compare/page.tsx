@@ -685,7 +685,13 @@ function AgreementBanner({ agreement, results }: { agreement: Agreement; results
       : agreement.method === "claim_stances"
         ? agreement.all_agree
           ? `✓ Independent models agree on all ${claimCount} checked claim${claimCount === 1 ? "" : "s"}`
-          : `~ Independent models differ on ${claimCount} checked claim${claimCount === 1 ? "" : "s"}`
+          : agreement.summary?.status === "all_verified"
+            ? `✓ All ${claimCount} checked claim${claimCount === 1 ? "" : "s"} verified by cited sources`
+            : agreement.summary?.status === "likely_correct"
+              ? `✓ No contradiction found across ${claimCount} checked claim${claimCount === 1 ? "" : "s"}`
+              : agreement.summary?.status === "hallucination_detected"
+                ? "✗ Cited sources contradict a checked claim"
+                : `~ ${claimCount} checked claim${claimCount === 1 ? "" : "s"}: some claims unconfirmed`
         : agreement.all_agree
           ? "✓ NLI claims agree"
           : "~ NLI claims differ";

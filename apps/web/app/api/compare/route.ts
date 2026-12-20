@@ -19,7 +19,8 @@ import { configuredCredential } from "@/lib/env";
 import { consumeApiToken, rateLimitHeaders, rateLimitResponse } from "@/lib/rate-limit";
 import { logCheckRun } from "@/lib/telemetry";
 import { createGenerationUsageProof } from "@/lib/telemetry/usage-proof";
-import { generateResilient, safeErrorMessage } from "@/lib/llm/resilient";
+import { verifierModel } from "@/lib/llm";
+import { generateResilient, generateWithPlan, safeErrorMessage } from "@/lib/llm/resilient";
 import { modelIdentity, plain } from "@/lib/accuracy/textclean";
 import { extractClaimStances, type ClaimExtraction } from "@/lib/accuracy/claims";
 import {
@@ -32,6 +33,7 @@ import {
   routeQuestion,
   STATUS_TEXT,
   summarize,
+  toFrozenVerdict,
 } from "@/lib/accuracy/verdict";
 import {
   activeDetector,
@@ -40,6 +42,7 @@ import {
   isPromptEcho,
   notCheckableResult,
   retrievalFacts,
+  resampleConsistency,
   runFirewallCheck,
   serviceReachable,
   toFactDetails,
@@ -56,7 +59,7 @@ const VALID_MODELS = ["local-gemma", "chatgpt", "claude", "groq", "openrouter"];
 const DEFAULT_MODELS = ["local-gemma", "groq", "openrouter"];
 const REQUEST_TIMEOUT_MS = 15_000;
 const GENERATION_TIMEOUT_MS = 20_000;
-const GENERATION_MAX_TOKENS = 1024;
+const GENERATION_MAX_TOKENS = 800;
 
 type Verdict = "trustworthy" | "uncertain" | "needs_correction";
 
@@ -158,6 +161,7 @@ interface SharedAnalysis {
   summary: ReturnType<typeof summarize>;
   identities: Record<string, string | null>;
   duplicates: Record<string, string>;
+  latencyMs: number;
 }
 
 function identitiesFromGenerated(
@@ -240,7 +244,8 @@ function buildSharedAnalysis(
   questionType: string,
   facts: FactDetail[],
   identities: Record<string, string | null>,
-  duplicates: Record<string, string>
+  duplicates: Record<string, string>,
+  latencyMs = 0
 ): SharedAnalysis {
   const claimVerdicts: ClaimVerdict[] = extraction.claims.map((claim) => {
     const classified = classifyClaim(claim.evidence, claim.stances, {
@@ -265,6 +270,7 @@ function buildSharedAnalysis(
     summary: summarize(claimVerdicts, questionType),
     identities,
     duplicates,
+    latencyMs,
   };
 }
 
@@ -391,11 +397,32 @@ async function generateFor(model: string, question: string): Promise<Generated> 
   }
 
   const started = Date.now();
-  const generated = await generateResilient(
-    question,
-    { temperature: 0.2, maxTokens: GENERATION_MAX_TOKENS, noCache: true },
-    model
-  );
+  const genOptions = { temperature: 0.2, maxTokens: GENERATION_MAX_TOKENS, noCache: true };
+  const openrouterModel = (process.env.OPENROUTER_MODEL || "nvidia/nemotron-3.5-lightning:free").trim();
+  let generated;
+
+  if (model === "local-gemma") {
+    // Local Gemma is optional. When it is offline, use a distinct live model
+    // for this lane so the comparison still has three independent identities
+    // instead of repeating the Groq model from another lane.
+    if (!attempts.length) attempts.push("Local Gemma service unavailable; used live fallback model.");
+    const gemmaFallback = (process.env.GEMMA_FALLBACK_MODEL || "openai/gpt-oss-120b").trim();
+    generated = await generateWithPlan(question, genOptions, [
+      { provider: "groq", model: gemmaFallback },
+      { provider: "openrouter", model: openrouterModel },
+      { provider: "groq", model: verifierModel() },
+    ]);
+  } else if (model === "openrouter") {
+    // OpenRouter's free tier has a small daily quota. If it is exhausted, fall
+    // back to a different Groq-hosted model, never the Groq lane's model.
+    const openrouterFallback = (process.env.OPENROUTER_FALLBACK_MODEL || verifierModel()).trim();
+    generated = await generateWithPlan(question, genOptions, [
+      { provider: "openrouter", model: openrouterModel },
+      { provider: "groq", model: openrouterFallback },
+    ]);
+  } else {
+    generated = await generateResilient(question, genOptions, model);
+  }
   const combinedAttempts = [...attempts, ...generated.attempts];
 
   return {
@@ -810,11 +837,143 @@ async function prepareSharedContext(
     entities: filterEntities(extractEntities(question, combined)),
     questionType,
   });
+  const extractionStarted = Date.now();
   const extraction = await extractClaimStances({ question, answers, questionType, facts });
+  const extractionMs = Date.now() - extractionStarted;
   if (!extraction.claims.length && !extraction.available) return { facts };
   return {
     facts,
-    analysis: buildSharedAnalysis(extraction, questionType, facts, identities, duplicates),
+    analysis: buildSharedAnalysis(extraction, questionType, facts, identities, duplicates, extractionMs),
+  };
+}
+
+/**
+ * Build one lane result from the shared claim analysis + shared resampling.
+ * Claim extraction already ran once for every lane, so the same cited premises
+ * and claim verdicts are reused instead of calling a second NLI judge and
+ * burning the provider's per-minute token limit on duplicate work.
+ */
+async function sharedModelResult(
+  generated: Generated,
+  model: string,
+  question: string,
+  questionType: string,
+  identities: Record<string, string | null>,
+  duplicates: Record<string, string>,
+  shared: { facts: FactDetail[]; analysis: SharedAnalysis }
+): Promise<ModelResult> {
+  const pending = pendingResult(generated, model, question, identities, duplicates);
+  const analysis = shared.analysis;
+  const claims = analysis.claimVerdicts;
+  const contradicted = claims.filter((claim) => claim.verdict === "refuted" || claim.verdict === "disputed").length;
+  const supported = claims.filter((claim) => claim.evidence_status === "supported").length;
+  const insufficient = claims.filter((claim) => claim.evidence_status === "insufficient").length;
+  const evidenceItems = claims.map((claim) => ({
+    kind: "entailment",
+    statement: claim.claim,
+    detail:
+      claim.evidence_status === "insufficient"
+        ? `${claim.reason} No cited premise; absence of evidence is not treated as contradiction.`
+        : claim.reason,
+    supports: claim.evidence_status !== "contradicted" && claim.verdict !== "refuted" && claim.verdict !== "disputed",
+  }));
+
+  const consistency = await resampleConsistency(question, generated.answer).catch(() => ({
+    score: 0.5,
+    samples: [] as string[],
+    uniqueClusters: 0,
+    latency_ms: 0,
+  }));
+  const consistencyPct = Math.round(consistency.score * 1000) / 10;
+  const facts = shared.facts;
+
+  return {
+    ...pending,
+    verdict: toFrozenVerdict(analysis.summary.status),
+    confidence: analysis.summary.trust == null ? 0 : Math.round(analysis.summary.trust) / 100,
+    evidence: evidenceItems.map((item) => `${item.supports ? "✓" : "✗"} ${item.statement} — ${item.detail}`),
+    evidenceItems,
+    retrieved_facts: facts.map((fact) => fact.fact),
+    reference_facts: facts.map((fact) => fact.fact),
+    reference_fact_details: facts,
+    entities: filterEntities(extractEntities(question, generated.answer)),
+    signalList: [
+      {
+        label: "Resample consistency",
+        value: consistencyPct,
+        detail: `${consistency.samples.length} sample(s), ${consistency.uniqueClusters} meaning cluster(s), ${consistencyPct}% overlap`,
+        risk: consistency.samples.length > 0 && consistency.score < 0.45,
+      },
+      {
+        label: "Contradicted claims",
+        value: contradicted,
+        detail: `${contradicted} of ${claims.length} atomic claim(s) contradict a cited premise`,
+        risk: contradicted > 0,
+      },
+      {
+        label: "Supported claims",
+        value: supported,
+        detail: facts.length
+          ? `${supported} of ${claims.length} atomic claim(s) cite a supporting premise`
+          : "No reference premises available; support could not be evidence-checked",
+      },
+      {
+        label: "Unverifiable claims",
+        value: insufficient,
+        detail: "No cited premise for these claims. Absence of evidence is not treated as doubt.",
+        risk: false,
+      },
+      {
+        label: "Reference premises",
+        value: facts.length,
+        detail: facts.length ? "Independent facts used as NLI premises" : "No matching reference premises found",
+        risk: false,
+      },
+    ],
+    stages: [
+      ...pending.stages,
+      {
+        name: "nli_entailment",
+        status: "completed",
+        latency_ms: analysis.latencyMs,
+        details: {
+          claims_checked: claims.length,
+          contradicted,
+          insufficient,
+          source: "shared_claim_extraction",
+        },
+      },
+      {
+        name: "semantic_resampling",
+        status: consistency.samples.length ? "completed" : "unavailable",
+        latency_ms: consistency.latency_ms,
+        details: {
+          samples: consistency.samples.length,
+          semantic_clusters: consistency.uniqueClusters,
+          consistency: Number(consistency.score.toFixed(3)),
+        },
+      },
+      { name: "grounded_correction", status: "skipped", details: { reason: "shared_claim_analysis" } },
+    ],
+    signals: {
+      ...(pending.signals ?? {}),
+      detector_mode: "shared_claim_extraction",
+      pipeline_mode: "shared_claim_analysis",
+      question_type: questionType,
+      verdict_status: analysis.summary.status,
+      verdict_label: analysis.summary.label,
+      resample_consistency: Number(consistency.score.toFixed(3)),
+      resample_samples: consistency.samples.length,
+      meaning_clusters: consistency.uniqueClusters,
+      claims_checked: claims.length,
+      contradicted_claims: contradicted,
+      supported_claims: supported,
+      unverifiable_claims: insufficient,
+      reference_premises: facts.length,
+    },
+    retrieval_error: await retrievalWarning(),
+    verification_status: "complete",
+    mode: "inprocess",
   };
 }
 
@@ -876,9 +1035,14 @@ function streamComparison(question: string, models: string[], limitHeaders: Reco
           send({ type: "checking", model });
 
           const shared = await sharedPromise;
-          const verified = isCheckable(questionType)
-            ? await verifyGenerated(data, question, model, shared.facts)
-            : notCheckableModelResult(data, model, question, questionType, identities, duplicates);
+          const verified = !isCheckable(questionType)
+            ? notCheckableModelResult(data, model, question, questionType, identities, duplicates)
+            : shared.analysis
+              ? await sharedModelResult(data, model, question, questionType, identities, duplicates, {
+                  facts: shared.facts,
+                  analysis: shared.analysis,
+                })
+              : await verifyGenerated(data, question, model, shared.facts);
           const annotated = annotateResultIdentity(verified, identities, duplicates);
           const result = shared.analysis && isCheckable(questionType)
             ? applySharedAnalysis(annotated, shared.analysis)
@@ -963,9 +1127,14 @@ export async function POST(request: Request) {
 
   const results = await Promise.all(generated.map(async ({ model, data, error }) => {
     if (!data) return annotateResultIdentity(errorResult(model, error ?? "Generation failed.", 0), identities, duplicates);
-    const verified = isCheckable(questionType)
-      ? await verifyGenerated(data, questionText, model, shared.facts)
-      : notCheckableModelResult(data, model, questionText, questionType, identities, duplicates);
+    const verified = !isCheckable(questionType)
+      ? notCheckableModelResult(data, model, questionText, questionType, identities, duplicates)
+      : shared.analysis
+        ? await sharedModelResult(data, model, questionText, questionType, identities, duplicates, {
+            facts: shared.facts,
+            analysis: shared.analysis,
+          })
+        : await verifyGenerated(data, questionText, model, shared.facts);
     const annotated = annotateResultIdentity(verified, identities, duplicates);
     return shared.analysis && isCheckable(questionType)
       ? applySharedAnalysis(annotated, shared.analysis)

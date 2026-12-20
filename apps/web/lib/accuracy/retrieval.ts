@@ -115,6 +115,9 @@ async function wikipediaPassages(query: string): Promise<Passage[]> {
     gsrlimit: "3",
     prop: "extracts",
     explaintext: "1",
+    // Intro extracts are short and reliably populated; full-article extracts
+    // are often empty for some pages, which silently produced zero evidence.
+    exintro: "1",
     exlimit: "max",
     format: "json",
     formatversion: "2",
@@ -132,7 +135,9 @@ async function wikipediaPassages(query: string): Promise<Passage[]> {
     const url = typeof record.fullurl === "string" ? record.fullurl : `https://en.wikipedia.org/wiki/${encodeURIComponent(title.replace(/ /g, "_"))}`;
     output.push(...splitPassages(extract, `Wikipedia — ${title} (${url})`, "W"));
   }
-  return output;
+  // Each page numbers its passages from W1; renumber globally so a citation id
+  // like [W1] points to exactly one passage across all retrieved pages.
+  return output.map((passage, index) => ({ ...passage, id: `W${index + 1}` }));
 }
 
 const WIKIDATA_PROPERTIES: Array<[string, string]> = [
@@ -225,10 +230,22 @@ async function webSearchFacts(query: string): Promise<Passage[]> {
  */
 export async function retrieveEvidence(query: EvidenceQuery): Promise<FactDetail[]> {
   const limit = Math.max(1, Math.min(query.maxPassages ?? 5, 8));
-  const searchText = [query.question, query.answer, ...(query.entities ?? [])]
-    .filter(Boolean)
-    .join(" ")
-    .slice(0, 500);
+  // Search with a clean topic query (question keywords + a couple of entities),
+  // not the full question sentence or the whole model answer. Question words
+  // and long answers made the Wikipedia/Wikidata search return nothing useful.
+  const rawQuestion = (query.question ?? "").trim();
+  let topic = rawQuestion
+    .replace(/\s+/g, " ")
+    .replace(/^(please\s+)?(can you\s+|could you\s+)?(tell me\s+|explain\s+)?/i, "")
+    .replace(/^(who|what|when|where|why|how|which)\s+(is|are|was|were|did|does|do|has|have|had|can|could|will|would|should|wrote|write|writes)\s+/i, "")
+    .replace(/^(who|what|when|where|why|how|which)\s+/i, "")
+    .replace(/[?!.]+$/g, "")
+    .trim();
+  if (!topic) topic = rawQuestion.replace(/[?!.]+$/g, "").trim();
+  // Keep the topic query clean. Extra entities often pulled in unrelated
+  // pages (e.g. a year matched a sports page) and buried the right article.
+  const searchText = (rawQuestion ? topic : (query.answer ?? "").slice(0, 200))
+    .slice(0, 200);
   const key = `${limit}:${searchText.toLowerCase()}`;
   const cached = cache.get(key);
   if (cached && cached.expiresAt > Date.now()) return cached.facts;

@@ -4,7 +4,7 @@
  * rewrite did not introduce a new contradiction. No canned corrections.
  */
 
-import { generateBlackboxAnswer } from "@/lib/llm";
+import { generateBlackboxAnswer, verifierModel } from "@/lib/llm";
 import { isPromptEcho } from "./detector";
 import { selectReferenceFacts } from "./knowledge";
 import type { DetectorResult } from "./types";
@@ -64,7 +64,7 @@ Reply with exactly one line in this format (no other text):
 answer: <corrected answer with [F#] citations>`;
 
   try {
-    const result = await generateBlackboxAnswer(prompt, { temperature: 0, maxTokens: 1200 });
+    const result = await generateBlackboxAnswer(prompt, { model: verifierModel(), temperature: 0, maxTokens: 800 });
     // The provider can recover an `answer:` line from a reasoning-only response.
     const corrected = result.text.replace(/^\s*answer\s*:\s*/i, "").trim();
     if (!corrected) throw new Error("Correction model returned an empty answer.");

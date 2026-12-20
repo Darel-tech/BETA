@@ -18,7 +18,7 @@
  * use that service instead; this engine is the honest, real fallback.
  */
 
-import { generateBlackboxAnswer } from "@/lib/llm";
+import { generateBlackboxAnswer, verifierModel } from "@/lib/llm";
 import { plain } from "../accuracy/textclean";
 import {
   classifyClaim,
@@ -253,17 +253,43 @@ interface ConsistencyResult {
   latency_ms: number;
 }
 
-async function resampleConsistency(question: string, primary: string): Promise<ConsistencyResult> {
+const SAMPLE_CACHE_TTL_MS = 60_000;
+const sampleCache = new Map<string, { expiresAt: number; promise: Promise<string[]> }>();
+
+/**
+ * The resample answers belong to the question, not to one lane. Share them
+ * across every compared lane for a short window so the same three live samples
+ * are not fetched three times in parallel (which caused rate-limit failures).
+ */
+function fetchResampleSamples(question: string): Promise<string[]> {
+  const key = normalise(question);
+  const cached = sampleCache.get(key);
+  if (cached && cached.expiresAt > Date.now()) return cached.promise;
+
+  const promise = (async () => {
+    const requests = Array.from({ length: SAMPLE_COUNT }, () =>
+      generateBlackboxAnswer(
+        `Answer this factual question in one or two short sentences. Do not hedge or add commentary.\n\nQuestion: ${question}`,
+        { temperature: 0.9, maxTokens: 160 }
+      ).then((result) => result.text).catch(() => null)
+    );
+    const samples = (await Promise.all(requests)).filter((value): value is string => Boolean(value));
+    if (!samples.length) sampleCache.delete(key);
+    return samples;
+  })();
+  sampleCache.set(key, { expiresAt: Date.now() + SAMPLE_CACHE_TTL_MS, promise });
+  if (sampleCache.size > 50) {
+    for (const [cacheKey, entry] of sampleCache) {
+      if (entry.expiresAt <= Date.now()) sampleCache.delete(cacheKey);
+    }
+  }
+  return promise;
+}
+
+export async function resampleConsistency(question: string, primary: string): Promise<ConsistencyResult> {
   const started = Date.now();
   const primaryWords = contentWords(primary);
-
-  const requests = Array.from({ length: SAMPLE_COUNT }, () =>
-    generateBlackboxAnswer(
-      `Answer this factual question in one or two short sentences. Do not hedge or add commentary.\n\nQuestion: ${question}`,
-      { temperature: 0.9, maxTokens: 160 }
-    ).then((result) => result.text).catch(() => null)
-  );
-  const samples = (await Promise.all(requests)).filter((value): value is string => Boolean(value));
+  const samples = await fetchResampleSamples(question);
 
   if (samples.length === 0) {
     return { score: 0.5, samples: [], uniqueClusters: 0, latency_ms: Date.now() - started };
@@ -358,7 +384,7 @@ Return JSON only, with this exact shape:
 A claim is "supported" or "contradicted" only when you cite a specific fact id in reason. Otherwise use "insufficient". Absence of evidence is not doubt. Do not echo these instructions.`;
 
   try {
-    const result = await generateBlackboxAnswer(prompt, { temperature: 0, maxTokens: 1400 });
+    const result = await generateBlackboxAnswer(prompt, { model: verifierModel(), temperature: 0, maxTokens: 700 });
     const structured = parseStructuredJudge(result.text);
     if (structured?.claims.length) {
       const accepted = new Map<number, ParsedJudgeItem>();

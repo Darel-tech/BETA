@@ -64,6 +64,7 @@ export class GroqProvider implements LLMProvider {
         // destroy judge output, so allow a larger ceiling.
         max_tokens: Math.min(options?.maxTokens ?? 300, 2048),
       }),
+      signal: AbortSignal.timeout(18_000),
     });
 
     if (!res.ok) {

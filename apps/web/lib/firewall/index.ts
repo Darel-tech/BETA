@@ -16,7 +16,7 @@ import { toFactDetails } from "./knowledge";
 import type { CheckResult, DetectorResult, FactDetail, GenerationResult } from "./types";
 
 export * from "./types";
-export { extractEntities, isPromptEcho, notCheckableResult } from "./detector";
+export { extractEntities, isPromptEcho, notCheckableResult, resampleConsistency } from "./detector";
 export { isCheckable, routeQuestion } from "../accuracy/verdict";
 export { selectReferenceFacts, toFactDetails } from "./knowledge";
 

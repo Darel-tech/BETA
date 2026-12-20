@@ -35,12 +35,17 @@ export class OpenRouterProvider implements LLMProvider {
       throw new Error(`${this.name} is not configured.`);
     }
 
-    const freeCandidates = [
-      "inclusionai/ling-3.2-flash:free",
+    // Only models that are currently listed as :free on OpenRouter. Dead or
+    // retired ids (which return 404) must not stall every fallback chain.
+    const requested = options?.model?.trim();
+    const configured = this.getDefaultModel();
+    const freeCandidates = [...new Set([
+      ...(requested && requested.endsWith(":free") ? [requested] : []),
+      configured,
       "nvidia/nemotron-3.5-lightning:free",
+      "z-ai/glm-5.3:free",
       "liquid/lfm-3-1.7b:free",
-      "dots-studio/dots-3-note-preview:free",
-    ];
+    ])];
 
     // Check cache unless this is a live firewall call.
     if (!options?.noCache) {
@@ -75,6 +80,7 @@ export class OpenRouterProvider implements LLMProvider {
             temperature: options?.temperature ?? 0.7,
             max_tokens: Math.min(options?.maxTokens ?? 300, 2048),
           }),
+          signal: AbortSignal.timeout(18_000),
         });
 
         if (!res.ok) {

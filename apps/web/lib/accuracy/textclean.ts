@@ -7,7 +7,7 @@
 const CONVERSATIONAL = [
   /\b(my|the) (last|previous|first) (question|message|prompt)\b/i,
   /\bwhat (did|was) (i|we) (just )?(ask|say|said|talk)/i,
-  /^\s*(hi|hello|hey|thanks|thank you|ok|okay|cool|great)\b[\s!.?]*$/i,
+  /^\s*(hi|hello|hey|thanks|thank you|ok|okay|cool|great)(\s+(there|a lot|so much))?\b[\s!.?]*$/i,
   /\bwho (are|made|created|built) you\b/i,
   /\bwhat can you do\b/i,
   /\bhow are you\b/i,
