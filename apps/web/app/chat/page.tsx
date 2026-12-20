@@ -85,6 +85,12 @@ const styles = {
   evidenceYes: "font-black text-[var(--bk-success-text)]",
   evidenceNo: "font-black text-[var(--bk-risk-text)]",
   evidenceDetail: "mt-1 block text-[10px] text-[var(--bk-muted)]",
+  claimGrid: "mt-3 border-t-[3px] border-[var(--bk-line)] pt-3",
+  claimItem: "bk-frame--thin mb-2 border bg-[var(--bk-paper)] p-2",
+  claimHead: "flex flex-wrap items-start justify-between gap-2",
+  claimText: "text-[11px] font-semibold leading-relaxed text-[var(--bk-ink)]",
+  claimTag: "bk-badge bk-badge--paper shrink-0 font-mono text-[9px] normal-case",
+  claimReason: "mt-1 block text-[10px] text-[var(--bk-muted)]",
   factList: "flex flex-col gap-2",
   factItem: "flex gap-2 text-[11px] leading-relaxed text-[var(--bk-ink)]",
   factId: "pt-0.5 font-mono text-[9px] font-black text-[var(--bk-evidence-text)]",
@@ -152,6 +158,15 @@ interface EvidenceItem {
   supports: boolean;
 }
 
+interface ClaimVerdictItem {
+  claim: string;
+  verdict: 'verified' | 'likely_correct' | 'disputed' | 'unverified' | 'refuted' | 'not_checkable';
+  trust: number;
+  reason: string;
+  evidence_status: 'supported' | 'contradicted' | 'insufficient';
+}
+
+
 interface SignalItem {
   label: string;
   value?: number;
@@ -174,6 +189,7 @@ interface Message {
   confidence?: number;
   evidence?: string[];
   evidenceItems?: EvidenceItem[];
+  claimVerdicts?: ClaimVerdictItem[];
   signalList?: SignalItem[];
   stages?: ServiceStage[];
   entities?: string[];
@@ -190,6 +206,12 @@ interface Message {
   verificationStatus?: "pending" | "complete" | "error";
   verificationError?: string;
   verificationNote?: string | null;
+  sourceTag?: "from conversation" | null;
+  questionType?: string;
+  verdictLabel?: string;
+  verdictStatus?: string;
+  verdictText?: string;
+  confidenceLabel?: string;
 }
 
 interface Conversation {
@@ -330,6 +352,30 @@ function cleanEvidence(items: EvidenceItem[] | undefined): EvidenceItem[] {
   return items.filter((item) => {
     const text = `${item?.statement ?? ""} ${item?.detail ?? ""}`;
     return !/^(reply with|format:|no other text|one line per claim|copy the claim)/i.test(text.trim());
+  });
+}
+
+function asClaimVerdicts(value: unknown): ClaimVerdictItem[] {
+  if (!Array.isArray(value)) return [];
+  return value.flatMap((item) => {
+    if (!item || typeof item !== "object") return [];
+    const record = item as Record<string, unknown>;
+    if (typeof record.claim !== "string" || typeof record.verdict !== "string") return [];
+    const allowed = ["verified", "likely_correct", "disputed", "unverified", "refuted", "not_checkable"];
+    if (!allowed.includes(record.verdict)) return [];
+    const evidence = ["supported", "contradicted", "insufficient"].includes(String(record.evidence_status))
+      ? String(record.evidence_status) as ClaimVerdictItem["evidence_status"]
+      : "insufficient";
+    return [{
+      claim: record.claim,
+      verdict: record.verdict as ClaimVerdictItem["verdict"],
+      trust: typeof record.trust === "number" ? record.trust : 0,
+      reason: typeof record.reason === "string" ? record.reason : "",
+      evidence_status: evidence,
+      stances: record.stances && typeof record.stances === "object"
+        ? record.stances as Record<string, string>
+        : undefined,
+    }];
   });
 }
 
@@ -614,6 +660,7 @@ export default function ChatPage() {
           generationProvider: generationData.provider,
           generationModel: generationData.model,
           generationLatencyMs: generationMs,
+          sourceTag: generationData.source_tag === "from conversation" ? "from conversation" : null,
         };
 
         updateMessages(conversationId, (previous) =>
@@ -664,6 +711,12 @@ export default function ChatPage() {
         confidence: data.confidence,
         evidence: Array.isArray(data.evidence) ? data.evidence : [],
         evidenceItems: cleanEvidence(data.evidenceItems),
+        claimVerdicts: asClaimVerdicts(data.claim_verdicts),
+        questionType: typeof data.question_type === "string" ? data.question_type : undefined,
+        verdictLabel: typeof data.verdict_label === "string" ? data.verdict_label : undefined,
+        verdictStatus: typeof data.verdict_status === "string" ? data.verdict_status : undefined,
+        verdictText: typeof data.verdict_text === "string" ? data.verdict_text : undefined,
+        confidenceLabel: typeof data.confidence_label === "string" ? data.confidence_label : undefined,
         signalList: Array.isArray(data.signalList) ? data.signalList : [],
         stages: Array.isArray(data.stages) ? data.stages : [],
         entities: Array.isArray(data.entities) ? data.entities : [],
@@ -762,7 +815,7 @@ export default function ChatPage() {
       <ul className={styles.factList}>
         {facts.slice(0, 5).map((fact, index) => (
           <li key={`${fact.id || "fact"}-${index}`} className={styles.factItem}>
-            <span className={styles.factId}>F{index + 1}</span>
+            <span className={styles.factId}>{fact.id || `F${index + 1}`}</span>
             <span>
               <span className={styles.factSource}>{fact.source}</span>
               {" — "}
@@ -898,6 +951,8 @@ export default function ChatPage() {
             const evidence = cleanEvidence(message.evidenceItems);
             const hasAnalysis = Boolean(
               message.verdict ||
+              message.verdictText ||
+              message.claimVerdicts?.length ||
               message.stages?.length ||
               message.entities?.length ||
               evidence.length ||
@@ -925,7 +980,10 @@ export default function ChatPage() {
                       <div className={styles.metaLine}>CLAIM MODE · checked directly</div>
                     )}
 
-                    {message.generationProvider && (
+                    {message.sourceTag === "from conversation" && (
+                      <div className={styles.metaLine}>from conversation</div>
+                    )}
+                    {message.generationProvider && message.sourceTag !== "from conversation" && (
                       <div className={styles.metaLine}>
                         Generated by {message.generationProvider}
                         {message.generationModel ? ` · ${message.generationModel}` : ""}
@@ -955,14 +1013,21 @@ export default function ChatPage() {
                       <div className={styles.analysisHead}>
                         <span className={styles.analysisTitle}>Detector analysis</span>
                         <div className={styles.verdictRow}>
-                          {message.verdict ? (
-                            <>
-                              <VerdictChip verdict={message.verdict} confidence={message.confidence} size="sm" />
-                              {message.confidence != null && (
-                                <ConfidenceRing value={message.confidence} size={30} strokeWidth={3} />
-                              )}
-                            </>
+                          {message.verdictText ? (
+                            <span className="bk-badge bk-badge--paper text-xs font-black uppercase">
+                              {message.verdictText}
+                            </span>
+                          ) : message.verdict ? (
+                            <VerdictChip verdict={message.verdict} confidence={message.confidence} size="sm" />
                           ) : null}
+                          {message.confidenceLabel === "n/a" ? (
+                            <span className={styles.muted}>Confidence n/a</span>
+                          ) : message.confidence != null ? (
+                            <ConfidenceRing value={message.confidence} size={30} strokeWidth={3} />
+                          ) : null}
+                          {message.questionType && (
+                            <span className={styles.muted}>Type: {message.questionType}</span>
+                          )}
                           <span className={styles.engineTag}>{engineLabel}</span>
                         </div>
                       </div>
@@ -1016,6 +1081,28 @@ export default function ChatPage() {
                           </div>
                         )}
                       </div>
+
+                      {message.claimVerdicts && message.claimVerdicts.length > 0 && (
+                        <div className={styles.claimGrid}>
+                          <div className={styles.blockLabel}>Claim-level verdicts</div>
+                          {message.claimVerdicts.slice(0, 8).map((claim, index) => (
+                            <div key={`${claim.claim}-${index}`} className={styles.claimItem}>
+                              <div className={styles.claimHead}>
+                                <span className={styles.claimText}>{claim.claim}</span>
+                                <span className={styles.claimTag}>
+                                  {claim.verdict.replaceAll("_", " ")} · {claim.trust}%
+                                </span>
+                              </div>
+                              {claim.reason && <span className={styles.claimReason}>{claim.reason}</span>}
+                              {claim.evidence_status === "insufficient" && (
+                                <span className={styles.claimReason}>
+                                  No cited premise — absence of evidence is not doubt.
+                                </span>
+                              )}
+                            </div>
+                          ))}
+                        </div>
+                      )}
 
                       {message.correctedAnswer && (
                         <div className={styles.correction}>

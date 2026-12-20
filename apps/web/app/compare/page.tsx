@@ -47,16 +47,45 @@ interface ModelResult {
   used_fact_details?: FactDetail[];
   reference_facts?: string[];
   reference_fact_details?: FactDetail[];
+  claim_verdicts?: ClaimVerdictItem[];
+  question_type?: string;
+  verdict_label?: string;
+  verdict_status?: string;
+  verdict_text?: string;
+  confidence_label?: string;
   error?: string;
+}
+
+interface ClaimVerdictItem {
+  claim: string;
+  verdict: "verified" | "likely_correct" | "unverified" | "disputed" | "refuted";
+  trust: number;
+  reason: string;
+  evidence_status: "supported" | "contradicted" | "insufficient";
+  stances?: Record<string, string>;
+}
+
+interface AgreementClaim {
+  text: string;
+  stances: Record<string, string>;
+  evidence: "supported" | "contradicted" | "insufficient";
+  verdict: string;
+  trust: number;
 }
 
 interface Agreement {
   available: boolean;
-  method: "nli" | "lexical" | "unavailable";
+  method: "claim_stances" | "nli" | "not_checkable" | "unavailable";
   all_agree: boolean;
   majority_answer_cluster: string;
   outliers: string[];
   score: number | null;
+  model_identities?: Record<string, string | null>;
+  duplicates?: Record<string, string>;
+  duplicate_notice?: string | null;
+  claims?: AgreementClaim[];
+  summary?: { status: string; label: string; trust: number | null };
+  lexical_debug?: number | null;
 }
 
 interface CompareData {
@@ -84,12 +113,14 @@ const verdictMeta: Record<
   },
 };
 
-const modelMeta: Record<string, { label: string; color: string; provider?: string }> = {
-  "local-gemma": { label: "Gemma 2-2B (White-box)", color: "var(--bk-insight)", provider: "Local SAE" },
-  chatgpt: { label: "ChatGPT (OpenAI API)", color: "var(--bk-success)", provider: "OpenAI" },
-  claude: { label: "Claude (Anthropic API)", color: "var(--bk-warning)", provider: "Anthropic" },
-  groq: { label: "Groq", color: "var(--bk-success)", provider: "Groq API" },
-  openrouter: { label: "OpenRouter", color: "var(--bk-evidence)", provider: "OpenRouter API" },
+// These are requested lanes only. The real provider/model is always taken
+// from the API response and displayed separately in each card.
+const modelMeta: Record<string, { label: string; color: string }> = {
+  "local-gemma": { label: "Gemma lane (requested)", color: "var(--bk-insight)" },
+  chatgpt: { label: "ChatGPT lane (requested)", color: "var(--bk-success)" },
+  claude: { label: "Claude lane (requested)", color: "var(--bk-warning)" },
+  groq: { label: "Groq lane (requested)", color: "var(--bk-success)" },
+  openrouter: { label: "OpenRouter lane (requested)", color: "var(--bk-evidence)" },
 };
 
 const stageLabels: Record<string, string> = {
@@ -123,7 +154,15 @@ function CompareNav() {
 
 // ── Sub-components ────────────────────────────────────────────────────────────
 
-function ConfidenceMeter({ value }: { value: number }) {
+function ConfidenceMeter({ value, label }: { value: number; label?: string }) {
+  if (label === "n/a") {
+    return (
+      <div className="mt-2 flex justify-between text-xs font-bold uppercase tracking-wide text-[var(--bk-muted)]">
+        <span>Confidence</span>
+        <span>n/a</span>
+      </div>
+    );
+  }
   const pct = Math.round(value * 100);
   const tone =
     value >= 0.7
@@ -136,7 +175,7 @@ function ConfidenceMeter({ value }: { value: number }) {
     <div className="mt-2">
       <div className="mb-1 flex justify-between text-xs font-bold uppercase tracking-wide text-[var(--bk-muted)]">
         <span>Confidence</span>
-        <span className={tone.text}>{pct}%</span>
+        <span className={tone.text}>{label ?? `${pct}%`}</span>
       </div>
       <div className="h-3 w-full overflow-hidden border-[2px] border-[var(--bk-line)] bg-[var(--bk-paper)]">
         <div
@@ -144,6 +183,41 @@ function ConfidenceMeter({ value }: { value: number }) {
           style={{ width: `${pct}%` }}
         />
       </div>
+    </div>
+  );
+}
+
+const claimVerdictStyles: Record<ClaimVerdictItem["verdict"], string> = {
+  verified: "bg-[var(--bk-evidence)] text-white",
+  likely_correct: "bg-[var(--bk-success)] text-white",
+  unverified: "bg-[var(--bk-warning)] text-[var(--bk-ink)]",
+  disputed: "bg-[var(--bk-risk)] text-white",
+  refuted: "bg-[var(--bk-risk)] text-white",
+};
+
+function ClaimVerdictChips({ claims }: { claims?: ClaimVerdictItem[] }) {
+  if (!claims?.length) return null;
+  return (
+    <div className="border-t-[2px] border-[var(--bk-line)] pt-3">
+      <div className={cx(bkLabel, "mb-1")}>CLAIM-LEVEL VERDICTS</div>
+      <ul className="space-y-2">
+        {claims.map((claim, index) => (
+          <li key={`${claim.claim}-${index}`} className="border-2 border-[var(--bk-line)] bg-[var(--bk-paper)] p-2">
+            <div className="flex flex-wrap items-start justify-between gap-2">
+              <span className="text-xs font-semibold leading-relaxed text-[var(--bk-ink)]">{claim.claim}</span>
+              <span className={cx("shrink-0 px-2 py-0.5 text-[10px] font-black uppercase", claimVerdictStyles[claim.verdict])}>
+                {claim.verdict.replaceAll("_", " ")} · {claim.trust}%
+              </span>
+            </div>
+            <p className="mt-1 text-[11px] text-[var(--bk-muted)]">{claim.reason}</p>
+            {claim.evidence_status === "insufficient" && (
+              <p className="mt-0.5 text-[10px] font-bold text-[var(--bk-muted)]">
+                No cited premise — absence of evidence is not doubt.
+              </p>
+            )}
+          </li>
+        ))}
+      </ul>
     </div>
   );
 }
@@ -392,14 +466,12 @@ function ResultCard({ result }: { result: ModelResult }) {
             <span className="h-3 w-3 shrink-0 border-2 border-[var(--bk-line)]" style={{ background: meta.color }} />
             <span className="truncate">{meta.label}</span>
           </div>
-          {(result.provider ?? meta.provider) && (
-            <div className="mt-1 font-mono text-[10px] text-[var(--bk-muted)]">
-              Provider: {result.provider ?? meta.provider}
-            </div>
-          )}
-          {result.model_name && (
-            <div className="font-mono text-[10px] text-[var(--bk-muted)]">Model: {result.model_name}</div>
-          )}
+          <div className="mt-1 font-mono text-[10px] text-[var(--bk-muted)]">
+            Provider: {result.provider ?? "not reported by API"}
+          </div>
+          <div className="font-mono text-[10px] text-[var(--bk-muted)]">
+            Model: {result.model_name ?? "not reported by API"}
+          </div>
         </div>
         <div className="shrink-0 border-2 border-[var(--bk-line)] bg-[var(--bk-paper)] px-2 py-1 font-mono text-[10px] font-bold text-[var(--bk-brand-text)]">
           {result.latency_ms}ms
@@ -418,12 +490,19 @@ function ResultCard({ result }: { result: ModelResult }) {
       )}
       {result.fallback_notice && (
         <p role="status" className="border-l-[3px] border-[var(--bk-warning)] pl-3 text-xs font-bold text-[var(--bk-warning-text)]">
-          Live fallback: {result.fallback_notice}
+          {result.fallback_notice.includes("Counted once")
+            ? result.fallback_notice
+            : `Live fallback: ${result.fallback_notice}`}
         </p>
       )}
 
-      {/* Verdict badge */}
-      {vm && (
+      {/* Verdict badge: additive claim label first, frozen badge as fallback */}
+      {result.verdict_text && (
+        <div className="inline-flex w-fit items-center gap-1 border-2 border-[var(--bk-line)] bg-[var(--bk-brand-soft)] px-3 py-1 text-xs font-black uppercase tracking-wide shadow-[2px_2px_0_0_var(--bk-shadow)]">
+          {result.verdict_text}
+        </div>
+      )}
+      {vm && !result.verdict_text && (
         <div
           className={cx(
             vm.cssClass,
@@ -436,7 +515,7 @@ function ResultCard({ result }: { result: ModelResult }) {
 
       {/* Confidence meter */}
       {result.confidence !== null && (
-        <ConfidenceMeter value={result.confidence} />
+        <ConfidenceMeter value={result.confidence} label={result.confidence_label} />
       )}
 
       {/* Answer */}
@@ -568,6 +647,8 @@ function ResultCard({ result }: { result: ModelResult }) {
         </div>
       )}
 
+      <ClaimVerdictChips claims={result.claim_verdicts} />
+
       {/* Corrected answer — always inline, never behind a button */}
       {result.corrected_answer && (
         <div className="bk-panel bk-panel--risk p-3">
@@ -593,35 +674,37 @@ function ResultCard({ result }: { result: ModelResult }) {
 }
 
 function AgreementBanner({ agreement, results }: { agreement: Agreement; results: ModelResult[] }) {
-  const verdictCounts = results.reduce<Record<string, number>>((acc, r) => {
-    if (r.verdict) acc[r.verdict] = (acc[r.verdict] ?? 0) + 1;
-    return acc;
-  }, {});
-  const topVerdict = Object.entries(verdictCounts).sort((a, b) => b[1] - a[1])[0]?.[0] as Verdict | undefined;
+  void results;
+  const claimCount = agreement.claims?.length ?? 0;
+  const independentVoters = Object.keys(agreement.model_identities ?? {}).length
+    - Object.keys(agreement.duplicates ?? {}).length;
+  const headline = agreement.method === "not_checkable"
+    ? "Nothing to fact-check"
+    : !agreement.available
+      ? "Independent agreement unavailable"
+      : agreement.method === "claim_stances"
+        ? agreement.all_agree
+          ? `✓ Independent models agree on all ${claimCount} checked claim${claimCount === 1 ? "" : "s"}`
+          : `~ Independent models differ on ${claimCount} checked claim${claimCount === 1 ? "" : "s"}`
+        : agreement.all_agree
+          ? "✓ NLI claims agree"
+          : "~ NLI claims differ";
 
   return (
     <div className={cx(bkPanelFrame, "p-5", bkPress)}>
       <div className="flex flex-wrap items-center gap-3">
-        <span className="text-lg font-black uppercase tracking-wide">
-          {!agreement.available
-            ? "Agreement unavailable"
-            : agreement.method === "nli"
-              ? agreement.all_agree ? "✓ Models agree (NLI)" : "~ Models differ (NLI)"
-              : agreement.all_agree ? "✓ Lexical overlap suggests agreement" : "~ Low lexical overlap"}
-        </span>
-        {agreement.method === "lexical" && agreement.score != null && (
+        <span className="text-lg font-black uppercase tracking-wide">{headline}</span>
+        {agreement.score != null && agreement.method !== "not_checkable" && (
           <span className="border-2 border-[var(--bk-line)] bg-[var(--bk-paper)] px-2 py-0.5 font-mono text-[10px] font-bold text-[var(--bk-brand-text)]">
-            Jaccard overlap: {(agreement.score * 100).toFixed(1)}%
+            Claim agreement: {(agreement.score * 100).toFixed(1)}%
           </span>
         )}
-        {topVerdict && (
-          <span
-            className={cx(
-              verdictMeta[topVerdict].cssClass,
-              "border-2 border-[var(--bk-line)] px-3 py-1 text-xs font-black uppercase shadow-[2px_2px_0_0_var(--bk-shadow)]"
-            )}
-          >
-            Majority: {verdictMeta[topVerdict].label}
+        <span className="border-2 border-[var(--bk-line)] bg-[var(--bk-paper)] px-2 py-0.5 font-mono text-[10px] font-bold text-[var(--bk-muted)]">
+          {independentVoters} independent voter{independentVoters === 1 ? "" : "s"}
+        </span>
+        {agreement.summary?.label && (
+          <span className="border-2 border-[var(--bk-line)] bg-[var(--bk-brand-soft)] px-3 py-1 text-xs font-black uppercase shadow-[2px_2px_0_0_var(--bk-shadow)]">
+            {agreement.summary.label}
           </span>
         )}
         {agreement.outliers.length > 0 && (
@@ -630,9 +713,17 @@ function AgreementBanner({ agreement, results }: { agreement: Agreement; results
           </span>
         )}
       </div>
+      {agreement.duplicate_notice && (
+        <p className="mt-2 text-xs font-bold text-[var(--bk-warning-text)]">{agreement.duplicate_notice}</p>
+      )}
+      {agreement.lexical_debug != null && (
+        <p className="mt-1 font-mono text-[10px] text-[var(--bk-muted)]">
+          Debug only — lexical overlap {(agreement.lexical_debug * 100).toFixed(1)}% (never used as a verdict).
+        </p>
+      )}
       {agreement.available && agreement.majority_answer_cluster && !agreement.all_agree && (
         <p className="mt-2 text-xs font-semibold text-[var(--bk-muted)]">
-          Majority cluster: &quot;{agreement.majority_answer_cluster}&quot;
+          First agreed claim: &quot;{agreement.majority_answer_cluster}&quot;
         </p>
       )}
     </div>

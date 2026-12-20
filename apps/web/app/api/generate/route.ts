@@ -3,6 +3,7 @@ import { configuredCredential } from "@/lib/env";
 import { createGenerationUsageProof } from "@/lib/telemetry/usage-proof";
 import { logCheckRun } from "@/lib/telemetry";
 import { generateResilient, safeErrorMessage } from "@/lib/llm/resilient";
+import { quickQuestionType } from "@/lib/accuracy/textclean";
 import { serviceReachable } from "@/lib/firewall";
 import { consumeApiToken, rateLimitHeaders, rateLimitResponse } from "@/lib/rate-limit";
 import { getSession } from "@/lib/auth/middleware";
@@ -66,6 +67,30 @@ function buildGenerationPrompt(question: string, history: unknown): string {
     "",
     `Latest user message: ${question}`,
   ].join("\n");
+}
+
+/**
+ * Questions about the conversation are answered from the stored turns, not
+ * guessed by a model. This is deterministic, private to the caller's history,
+ * and returned with an explicit provenance tag for the UI.
+ */
+function answerFromHistory(question: string, history: unknown): string | null {
+  if (quickQuestionType(question) !== "conversational") return null;
+  if (!/\b(my|the)\s+(last|previous|first)\s+(question|message|prompt)\b|\bwhat\s+(did|was)\s+(i|we)\s+(just\s+)?(ask|say|said)\b/i.test(question)) {
+    return null;
+  }
+  const userTurns: string[] = Array.isArray(history)
+    ? history.flatMap((turn) => {
+        if (!turn || typeof turn !== "object") return [];
+        const candidate = turn as Record<string, unknown>;
+        return candidate.role === "user" && typeof candidate.content === "string" && candidate.content.trim()
+          ? [candidate.content.trim()]
+          : [];
+      })
+    : [];
+  const wantsFirst = /\bfirst\b/i.test(question);
+  const answer = wantsFirst ? userTurns[0] : userTurns[userTurns.length - 1];
+  return answer ?? "I don't have an earlier question in this conversation.";
 }
 
 function recordGenerationFailure(source: string, startedAt: number, error: string, statusCode?: number) {
@@ -155,6 +180,25 @@ export async function POST(request: NextRequest) {
 
     activeModel = model;
     generationStartedAt = Date.now();
+
+    const historyAnswer = answerFromHistory(prompt, history);
+    if (historyAnswer != null) {
+      return NextResponse.json({
+        answer: historyAnswer,
+        provider: "conversation history",
+        model: "local context",
+        source_tag: "from conversation",
+        routed: "conversation_history",
+        latency_ms: Date.now() - generationStartedAt,
+        input_tokens: 0,
+        output_tokens: 0,
+        cached_input_tokens: 0,
+        mode: "inprocess",
+        fallback_notice: null,
+        usage_proof: null,
+      }, { headers: rateLimitHeaders(rate) });
+    }
+
     const generationPrompt = buildGenerationPrompt(prompt, history);
 
     let generated: Generated;
@@ -195,6 +239,7 @@ export async function POST(request: NextRequest) {
       cached_input_tokens: generated.cached_input_tokens,
       mode: generated.mode,
       fallback_notice: fallbackNotice,
+      source_tag: null,
       usage_proof: createGenerationUsageProof({
         model_name: generated.model,
         input_tokens: generated.input_tokens,
