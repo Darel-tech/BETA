@@ -1,55 +1,42 @@
 "use client";
 
-/**
- * Public entry screen for BETA (users only).
- * Admin sign-in lives on a separate, unlinked route and is also enforced
- * server-side (role separation + proxy /admin gate + admin-login origin check).
- */
-
-import React, { Suspense, useState } from "react";
-import Image from "next/image";
+import React, { useState, Suspense } from "react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { useAuth } from "@/lib/auth/context";
 
-const cx = (...parts: Array<string | false | null | undefined>) =>
-  parts.filter(Boolean).join(" ");
+// ── Shared Auth Layout ────────────────────────────────────────────────────────
 
-// ── Shared auth layout (also used by sign-up / password / verification) ────────
-
-export function AuthBackground({ children }: { children: React.ReactNode }) {
+function AuthBackground({ children }: { children: React.ReactNode }) {
   return (
-    <main className="bk-app flex min-h-screen items-center justify-center px-4 py-10">
-      <div className="w-full max-w-5xl">{children}</div>
+    <main className="bk-app flex min-h-screen items-center justify-center p-4">
+      {children}
     </main>
   );
 }
 
-export function AuthCard({
-  children,
-  className,
-}: {
-  children: React.ReactNode;
-  className?: string;
-}) {
+function AuthCard({ children }: { children: React.ReactNode }) {
   return (
-    <div className={cx("bk-card bk-frame bk-press p-6 sm:p-8", className)}>
+    <div
+      className="bk-card bk-frame bk-card--brand relative w-full max-w-sm"
+      style={{ padding: "32px 28px" }}
+    >
       {children}
     </div>
   );
 }
 
-export function BrandLogo() {
+function BrandLogo() {
   return (
-    <div className="mb-7 flex flex-col items-center gap-3 text-center">
-      <div className="bk-frame--thin flex h-14 w-14 items-center justify-center bg-[var(--bk-brand-soft)] p-1">
-        <Image src="/beta-mark.png" alt="" width={44} height={44} aria-hidden="true" />
-      </div>
-      <div>
-        <p className="bk-label">BETA · AI HALLUCINATION FIREWALL</p>
-        <p className="mt-1 text-xs text-[var(--bk-muted)]">
-          Generate an answer, then verify every claim.
-        </p>
+    <div className="mb-6 flex flex-col items-center text-center">
+      <div className="bk-frame grid h-20 w-20 place-items-center bg-white p-1">
+        <img
+          src="/beta-mark.png"
+          alt="BETA"
+          width={80}
+          height={80}
+          className="h-full w-full object-contain"
+        />
       </div>
     </div>
   );
@@ -65,7 +52,6 @@ export function AuthInput({
   right,
   error,
   disabled,
-  autoComplete,
 }: {
   id?: string;
   type?: string;
@@ -76,13 +62,22 @@ export function AuthInput({
   right?: React.ReactNode;
   error?: string;
   disabled?: boolean;
-  autoComplete?: string;
 }) {
   return (
     <div>
-      <div className="relative">
+      <div style={{ position: "relative" }}>
         {icon && (
-          <span className="absolute left-3 top-1/2 flex -translate-y-1/2 text-[var(--bk-muted)]">
+          <span
+            style={{
+              position: "absolute",
+              left: 14,
+              top: "50%",
+              transform: "translateY(-50%)",
+              color: "var(--bk-muted)",
+              display: "flex",
+              pointerEvents: "none",
+            }}
+          >
             {icon}
           </span>
         )}
@@ -92,19 +87,43 @@ export function AuthInput({
           placeholder={placeholder}
           value={value}
           disabled={disabled}
-          autoComplete={autoComplete}
           onChange={(e) => onChange(e.target.value)}
-          aria-invalid={Boolean(error)}
-          className={cx("bk-input w-full", Boolean(icon) && "pl-10", Boolean(icon || right) && "pr-10")}
-          style={error ? { borderColor: "var(--bk-risk-text)" } : undefined}
+          className="bk-input"
+          style={{
+            paddingLeft: icon ? 42 : undefined,
+            paddingRight: right ? 44 : undefined,
+            fontSize: 14,
+            ...(error ? { borderColor: "var(--bk-risk)", background: "var(--bk-risk-soft)" } : {}),
+          }}
         />
         {right && (
-          <span className="absolute right-3 top-1/2 flex -translate-y-1/2 cursor-pointer text-[var(--bk-muted)]">
+          <span
+            style={{
+              position: "absolute",
+              right: 14,
+              top: "50%",
+              transform: "translateY(-50%)",
+              color: "var(--bk-muted)",
+              display: "flex",
+              cursor: "pointer",
+            }}
+          >
             {right}
           </span>
         )}
       </div>
-      {error && <p className="mt-1 text-[11px] font-bold text-[var(--bk-risk-text)]">{error}</p>}
+      {error && (
+        <p
+          style={{
+            fontSize: 11,
+            fontWeight: 700,
+            color: "var(--bk-risk-text)",
+            marginTop: 6,
+          }}
+        >
+          {error}
+        </p>
+      )}
     </div>
   );
 }
@@ -115,7 +134,6 @@ export function AuthButton({
   type = "button",
   loading = false,
   disabled = false,
-  variant = "primary",
 }: {
   children: React.ReactNode;
   onClick?: () => void;
@@ -129,53 +147,73 @@ export function AuthButton({
       type={type}
       onClick={onClick}
       disabled={disabled || loading}
-      className={cx(
-        "bk-btn bk-press w-full justify-center",
-        variant === "secondary" && "bk-btn--paper"
-      )}
+      className="bk-btn bk-press w-full"
+      style={{ padding: "0.85rem 1.1rem" }}
     >
-      {loading ? "Please wait…" : children}
+      {loading ? (
+        <>
+          <svg
+            className="animate-spin"
+            width="14"
+            height="14"
+            fill="none"
+            viewBox="0 0 24 24"
+            aria-hidden="true"
+          >
+            <circle
+              className="opacity-25"
+              cx="12"
+              cy="12"
+              r="10"
+              stroke="currentColor"
+              strokeWidth="4"
+            />
+            <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z" />
+          </svg>
+          Please wait…
+        </>
+      ) : (
+        children
+      )}
     </button>
   );
 }
 
 // ── Icons ─────────────────────────────────────────────────────────────────────
 
-export function IconUser() {
+function IconUser() {
   return (
-    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2">
+    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
       <path strokeLinecap="round" strokeLinejoin="round" d="M20 21v-2a4 4 0 00-4-4H8a4 4 0 00-4 4v2" />
       <circle cx="12" cy="7" r="4" />
     </svg>
   );
 }
 
-export function IconLock() {
+function IconLock() {
   return (
-    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2">
+    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
       <rect x="3" y="11" width="18" height="11" rx="2" ry="2" />
       <path strokeLinecap="round" strokeLinejoin="round" d="M7 11V7a5 5 0 0110 0v4" />
     </svg>
   );
 }
 
-export function IconEye({ open }: { open: boolean }) {
-  if (open) {
-    return (
-      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2">
-        <path strokeLinecap="round" strokeLinejoin="round" d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z" />
-        <circle cx="12" cy="12" r="3" />
-      </svg>
-    );
-  }
-  return (
-    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2">
-      <path strokeLinecap="round" strokeLinejoin="round" d="M3 3l18 18M10.6 10.6a3 3 0 004.24 4.24M9.9 4.24A9.1 9.1 0 0112 4c7 0 11 8 11 8a18.5 18.5 0 01-2.16 3.19M6.1 6.1A18.5 18.5 0 001 12s4 8 11 8a18.4 18.4 0 005.06-5.94" />
+function IconEye({ open }: { open: boolean }) {
+  return open ? (
+    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+      <path strokeLinecap="round" strokeLinejoin="round" d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z" />
+      <circle cx="12" cy="12" r="3" />
+    </svg>
+  ) : (
+    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+      <path strokeLinecap="round" strokeLinejoin="round" d="M17.94 17.94A10.07 10.07 0 0112 20c-7 0-11-8-11-8a18.45 18.45 0 015.06-5.94M9.9 4.24A9.12 9.12 0 0112 4c7 0 11 8 11 8a18.5 18.5 0 01-2.16 3.19m-6.72-1.07a3 3 0 11-4.24-4.24" />
+      <line x1="1" y1="1" x2="23" y2="23" />
     </svg>
   );
 }
 
-export function ArrowRight() {
+function ArrowRight() {
   return (
     <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5">
       <path strokeLinecap="round" strokeLinejoin="round" d="M5 12h14M12 5l7 7-7 7" />
@@ -183,152 +221,201 @@ export function ArrowRight() {
   );
 }
 
-export function ErrorBox({ message }: { message: string }) {
+function ErrorBox({ message }: { message: string }) {
   return (
     <div
-      role="alert"
-      className="bk-panel bk-panel--risk text-xs font-bold"
+      className="bk-panel bk-panel--risk"
+      style={{ padding: "10px 14px", fontSize: 13, fontWeight: 600 }}
     >
       {message}
     </div>
   );
 }
 
-// ── Login screen ─────────────────────────────────────────────────────────────
+// ── LOGIN PAGE ────────────────────────────────────────────────────────────────
 
 function LoginForm() {
   const router = useRouter();
   const searchParams = useSearchParams();
   const { refresh } = useAuth();
-  const requestedRedirect = searchParams?.get("redirect") ?? "";
-  const justRegistered = searchParams?.get("registered") === "1";
-  const safeRedirect =
-    requestedRedirect.startsWith("/") && !requestedRedirect.startsWith("/admin")
+  // Admin sign-in lives on a separate, unlinked route and is enforced
+  // server-side. Never let a crafted public-login redirect target /admin.
+  const requestedRedirect = searchParams?.get("redirect") ?? null;
+  const redirectTo =
+    requestedRedirect?.startsWith("/") && !requestedRedirect.startsWith("/admin")
       ? requestedRedirect
-      : "";
+      : null;
 
-  const [user, setUser] = useState({ username: "", password: "" });
-  const [showUserPw, setShowUserPw] = useState(false);
+  const [username, setUsername] = useState("");
+  const [password, setPassword] = useState("");
+  const [showPw, setShowPw] = useState(false);
   const [rememberMe, setRememberMe] = useState(false);
-  const [userLoading, setUserLoading] = useState(false);
-  const [userError, setUserError] = useState("");
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState("");
 
-  async function signIn() {
-    setUserError("");
-    if (!user.username.trim() || !user.password) {
-      setUserError("Enter both your username and password.");
+  async function handleSubmit(e: React.FormEvent) {
+    e.preventDefault();
+    setError("");
+    if (!username.trim() || !password) {
+      setError("Please enter your username and password.");
       return;
     }
-    setUserLoading(true);
+    setLoading(true);
     try {
       const res = await fetch("/api/auth/login", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          username: user.username.trim(),
-          password: user.password,
-          rememberMe,
-          expectedRole: "user",
-        }),
+        body: JSON.stringify({ username: username.trim(), password, rememberMe }),
         credentials: "include",
       });
       const data = await res.json();
+
       if (!res.ok) {
-        setUserError(data.error ?? "Sign-in failed.");
+        if (data.code === "EMAIL_NOT_VERIFIED") {
+          router.push(`/auth/verify-email?userId=${data.userId}&resend=1`);
+          return;
+        }
+        setError(data.error ?? "Login failed.");
         return;
       }
+
       await refresh();
-      router.push(data.redirectTo ?? (safeRedirect || "/"));
+      router.push(redirectTo ?? data.redirectTo ?? "/chat");
     } catch {
-      setUserError("Network error. Please try again.");
+      setError("Network error. Please try again.");
     } finally {
-      setUserLoading(false);
+      setLoading(false);
     }
   }
 
   return (
     <AuthBackground>
-      <div className="mx-auto max-w-lg">
+      <AuthCard>
         <BrandLogo />
 
-        {justRegistered && (
-          <div className="bk-panel bk-panel--success mb-5 text-xs font-bold">
-            Account created. Sign in below to start using BETA.
-          </div>
-        )}
+        <p className="bk-eyebrow" style={{ textAlign: "center", marginBottom: 8 }}>
+          AI Hallucination Firewall
+        </p>
+        <h1
+          style={{
+            fontSize: 26,
+            fontWeight: 900,
+            letterSpacing: "-0.02em",
+            color: "var(--bk-ink)",
+            textAlign: "center",
+            margin: "0 0 6px",
+          }}
+        >
+          Welcome Back
+        </h1>
+        <p
+          style={{
+            fontSize: 13,
+            color: "var(--bk-muted)",
+            textAlign: "center",
+            marginBottom: 24,
+          }}
+        >
+          Sign in to continue
+        </p>
 
-        <AuthCard>
-          <p className="bk-eyebrow mb-2">USER ACCESS</p>
-          <h1 className="text-2xl font-black text-[var(--bk-ink)]">Welcome back</h1>
-          <p className="mt-1 text-xs text-[var(--bk-muted)]">
-            Sign in to ask questions and verify answers. New here? Create an account.
-          </p>
+        <form onSubmit={handleSubmit} style={{ display: "flex", flexDirection: "column", gap: 14 }}>
+          {error && <ErrorBox message={error} />}
 
-          <form
-            className="mt-6 flex flex-col gap-4"
-            onSubmit={(e) => {
-              e.preventDefault();
-              void signIn();
+          <AuthInput
+            placeholder="Username or Email"
+            value={username}
+            onChange={setUsername}
+            icon={<IconUser />}
+            disabled={loading}
+          />
+
+          <AuthInput
+            type={showPw ? "text" : "password"}
+            placeholder="Password"
+            value={password}
+            onChange={setPassword}
+            icon={<IconLock />}
+            right={
+              <span onClick={() => setShowPw((p) => !p)}>
+                <IconEye open={showPw} />
+              </span>
+            }
+            disabled={loading}
+          />
+
+          <div
+            style={{
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "space-between",
+              gap: 8,
             }}
           >
-            {userError && <ErrorBox message={userError} />}
+            <label
+              style={{
+                display: "flex",
+                alignItems: "center",
+                gap: 8,
+                fontSize: 12,
+                fontWeight: 600,
+                color: "var(--bk-muted)",
+                cursor: "pointer",
+                userSelect: "none",
+              }}
+            >
+              <input
+                type="checkbox"
+                checked={rememberMe}
+                onChange={(e) => setRememberMe(e.target.checked)}
+                style={{
+                  width: 15,
+                  height: 15,
+                  accentColor: "var(--bk-brand)",
+                }}
+              />
+              Remember Me
+            </label>
+            <Link
+              href="/auth/forgot-password"
+              style={{
+                fontSize: 12,
+                fontWeight: 700,
+                color: "var(--bk-brand-text)",
+                textDecoration: "none",
+              }}
+            >
+              Forgot Password?
+            </Link>
+          </div>
 
-            <AuthInput
-              placeholder="Username or email"
-              value={user.username}
-              onChange={(v) => setUser((p) => ({ ...p, username: v }))}
-              icon={<IconUser />}
-              disabled={userLoading}
-              autoComplete="username"
-            />
-            <AuthInput
-              type={showUserPw ? "text" : "password"}
-              placeholder="Password"
-              value={user.password}
-              onChange={(v) => setUser((p) => ({ ...p, password: v }))}
-              icon={<IconLock />}
-              right={
-                <button type="button" aria-label="Toggle password visibility" onClick={() => setShowUserPw((v) => !v)}>
-                  <IconEye open={showUserPw} />
-                </button>
-              }
-              disabled={userLoading}
-              autoComplete="current-password"
-            />
-
-            <div className="flex items-center justify-between text-xs">
-              <label className="flex cursor-pointer items-center gap-2 text-[var(--bk-muted)]">
-                <input
-                  type="checkbox"
-                  checked={rememberMe}
-                  onChange={(e) => setRememberMe(e.target.checked)}
-                  className="h-4 w-4 accent-[var(--bk-brand)]"
-                />
-                Remember me
-              </label>
-              <Link href="/auth/forgot-password" className="font-bold text-[var(--bk-brand-text)] hover:underline">
-                Forgot password?
-              </Link>
-            </div>
-
-            <AuthButton type="submit" loading={userLoading}>
-              <span>Sign in</span>
+          <div style={{ marginTop: 4 }}>
+            <AuthButton type="submit" loading={loading}>
+              <span>Login</span>
               <ArrowRight />
             </AuthButton>
-          </form>
+          </div>
+        </form>
 
-          <p className="mt-5 text-center text-xs text-[var(--bk-muted)]">
-            No account?{" "}
-            <Link href="/auth/signup" className="font-black text-[var(--bk-brand-text)] hover:underline">
-              Create one
-            </Link>
-          </p>
-        </AuthCard>
-
-        <p className="mt-6 text-center text-[11px] text-[var(--bk-muted)]">
-          After sign-in you land on the home page. Chat, Dashboard, Status and Compare are in the top navigation.
+        <p
+          style={{
+            textAlign: "center",
+            fontSize: 13,
+            color: "var(--bk-muted)",
+            marginTop: 20,
+            paddingTop: 16,
+            borderTop: "3px solid var(--bk-line)",
+          }}
+        >
+          Don&apos;t have an account?{" "}
+          <Link
+            href="/auth/signup"
+            style={{ color: "var(--bk-brand-text)", fontWeight: 800, textDecoration: "none" }}
+          >
+            Sign Up
+          </Link>
         </p>
-      </div>
+      </AuthCard>
     </AuthBackground>
   );
 }
@@ -340,3 +427,6 @@ export default function LoginPage() {
     </Suspense>
   );
 }
+
+// ── Re-exports for other auth pages ──────────────────────────────────────────
+export { AuthBackground, AuthCard, BrandLogo, IconUser, IconLock, IconEye, ArrowRight, ErrorBox };

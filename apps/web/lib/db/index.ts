@@ -1,71 +1,89 @@
 /**
- * Database singleton for BETA auth system.
- * Uses sqlite3 with a clean Promise-based helper layer.
+ * Database access for BETA auth.
+ *
+ * One API (`dbGet` / `dbAll` / `dbRun`) over two drivers:
+ *   - Postgres (Neon) when DATABASE_URL points at Postgres and the app is
+ *     running on Vercel, so accounts persist across deployments/instances.
+ *   - SQLite otherwise, so local development keeps its zero-setup file DB.
+ *
+ * Override with DB_DRIVER=postgres|sqlite (e.g. DB_DRIVER=postgres locally to
+ * test against the hosted database).
  */
 
-import sqlite3 from "sqlite3";
-import path from "path";
-import fs from "fs";
+export type DbDriver = "postgres" | "sqlite";
 
-const DB_PATH = process.env.DB_PATH ?? path.join(process.cwd(), "beta_auth.db");
-const SCHEMA_PATH = path.join(process.cwd(), "lib/db/schema.sql");
-
-let _db: sqlite3.Database | null = null;
-let _initPromise: Promise<sqlite3.Database> | null = null;
-
-export function getRawDb(): Promise<sqlite3.Database> {
-  if (_db) return Promise.resolve(_db);
-  if (_initPromise) return _initPromise;
-
-  _initPromise = new Promise((resolve, reject) => {
-    const db = new sqlite3.Database(DB_PATH, (err) => {
-      if (err) return reject(err);
-
-      db.exec("PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;", (pragmaErr) => {
-        if (pragmaErr) return reject(pragmaErr);
-
-        const schema = fs.readFileSync(SCHEMA_PATH, "utf8");
-        db.exec(schema, (schemaErr) => {
-          if (schemaErr) return reject(schemaErr);
-          _db = db;
-          resolve(db);
-        });
-      });
-    });
-  });
-
-  return _initPromise;
+interface Driver {
+  kind: DbDriver;
+  get<T>(sql: string, params?: any[]): Promise<T | undefined>;
+  all<T>(sql: string, params?: any[]): Promise<T[]>;
+  run(sql: string, params?: any[]): Promise<{ lastID: number; changes: number }>;
 }
 
-export async function dbGet<T = unknown>(sql: string, params: unknown[] = []): Promise<T | undefined> {
-  const db = await getRawDb();
-  return new Promise((resolve, reject) => {
-    db.get(sql, params, (err, row) => {
-      if (err) reject(err);
-      else resolve(row as T);
-    });
-  });
+export function isPostgresConfigured(): boolean {
+  return /^postgres(ql)?:\/\//i.test(process.env.DATABASE_URL ?? "");
 }
 
-export async function dbAll<T = unknown>(sql: string, params: unknown[] = []): Promise<T[]> {
-  const db = await getRawDb();
-  return new Promise((resolve, reject) => {
-    db.all(sql, params, (err, rows) => {
-      if (err) reject(err);
-      else resolve((rows || []) as T[]);
-    });
-  });
+export function selectedDriver(): DbDriver {
+  const mode = process.env.DB_DRIVER?.toLowerCase();
+  if (mode === "sqlite") return "sqlite";
+  if (mode === "postgres") return "postgres";
+  if (!isPostgresConfigured()) return "sqlite";
+  return process.env.VERCEL ? "postgres" : "sqlite";
 }
 
-export async function dbRun(sql: string, params: unknown[] = []): Promise<{ lastID: number; changes: number }> {
-  const db = await getRawDb();
-  return new Promise((resolve, reject) => {
-    db.run(sql, params, function (err) {
-      if (err) reject(err);
-      else resolve({ lastID: this.lastID, changes: this.changes });
-    });
-  });
+let _driverPromise: Promise<Driver> | null = null;
+
+function loadDriver(): Promise<Driver> {
+  if (_driverPromise) return _driverPromise;
+
+  _driverPromise = (async () => {
+    const kind = selectedDriver();
+
+    if (kind === "postgres") {
+      const pg = await import("./postgres");
+      return {
+        kind,
+        get: pg.pgGet,
+        all: pg.pgAll,
+        run: pg.pgRun,
+      } satisfies Driver;
+    }
+
+    const sqlite = await import("./sqlite");
+    return {
+      kind,
+      get: sqlite.dbGet,
+      all: sqlite.dbAll,
+      run: sqlite.dbRun,
+    } satisfies Driver;
+  })();
+
+  return _driverPromise;
 }
 
-const db = { getRawDb, dbGet, dbAll, dbRun };
-export default db;
+async function driver(): Promise<Driver> {
+  if (selectedDriver() === "postgres" && !isPostgresConfigured()) {
+    throw new Error("DB_DRIVER=postgres requires DATABASE_URL to be set");
+  }
+  return loadDriver();
+}
+
+export async function dbGet<T = any>(sql: string, params: any[] = []): Promise<T | undefined> {
+  const db = await driver();
+  return db.get<T>(sql, params);
+}
+
+export async function dbAll<T = any>(sql: string, params: any[] = []): Promise<T[]> {
+  const db = await driver();
+  return db.all<T>(sql, params);
+}
+
+export async function dbRun(
+  sql: string,
+  params: any[] = []
+): Promise<{ lastID: number; changes: number }> {
+  const db = await driver();
+  return db.run(sql, params);
+}
+
+export default { dbGet, dbAll, dbRun };

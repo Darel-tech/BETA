@@ -50,7 +50,7 @@ async function handleSend(req: NextRequest, ip: string): Promise<NextResponse> {
   }
 
   const user = await dbGet<{ id: number; username: string; email_verified: number }>(
-    "SELECT id, username, email_verified FROM users WHERE email = ? COLLATE NOCASE",
+    "SELECT id, username, email_verified FROM users WHERE LOWER(email) = LOWER(?)",
     [email]
   );
 

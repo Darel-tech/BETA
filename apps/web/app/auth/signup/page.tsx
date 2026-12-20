@@ -41,12 +41,7 @@ function PasswordStrength({ password }: { password: string }) {
     { label: "Special character", ok: /[^a-zA-Z0-9]/.test(password) },
   ];
   const score = checks.filter((c) => c.ok).length;
-  const colors = [
-    "var(--bk-risk-text)",
-    "var(--bk-warning-text)",
-    "var(--bk-brand-text)",
-    "var(--bk-success-text)",
-  ];
+  const colors = ["var(--bk-risk)", "var(--bk-warning)", "var(--bk-brand)", "var(--bk-success)"];
   const labels = ["Weak", "Fair", "Good", "Strong"];
 
   if (!password) return null;
@@ -58,9 +53,9 @@ function PasswordStrength({ password }: { password: string }) {
           <div
             key={i}
             style={{
-              height: 3,
+              height: 6,
               flex: 1,
-              borderRadius: 99,
+              borderRadius: 0,
               background: i < score ? colors[score - 1] : "var(--bk-line)",
               transition: "background 0.3s",
             }}
@@ -77,7 +72,7 @@ function PasswordStrength({ password }: { password: string }) {
               key={c.label}
               style={{
                 fontSize: 10,
-                color: c.ok ? "var(--bk-success-text)" : "var(--bk-muted)",
+                color: c.ok ? "var(--bk-success)" : "var(--bk-muted)",
                 display: "flex",
                 alignItems: "center",
                 gap: 2,
@@ -110,7 +105,6 @@ export default function SignupPage() {
   const setField = (key: string, value: string) => {
     setForm((f) => ({ ...f, [key]: value }));
     setFieldErrors((e) => ({ ...e, [key]: "" }));
-    if (key === "username") setUsernameStatus("idle");
   };
 
   // ── Real-time username check ────────────────────────────────────────────────
@@ -127,7 +121,7 @@ export default function SignupPage() {
   }, []);
 
   useEffect(() => {
-    if (form.username.length < 3) return;
+    if (!form.username) { setUsernameStatus("idle"); return; }
     const t = setTimeout(() => checkUsername(form.username), 500);
     return () => clearTimeout(t);
   }, [form.username, checkUsername]);
@@ -172,7 +166,7 @@ export default function SignupPage() {
         return;
       }
 
-      router.push("/auth/login?registered=1");
+      router.push(`/auth/verify-email?userId=${data.userId}`);
     } catch {
       setError("Network error. Please try again.");
     } finally {
@@ -186,8 +180,8 @@ export default function SignupPage() {
     usernameStatus === "taken" ? "✗ Taken" : "";
 
   const usernameHintColor =
-    usernameStatus === "available" ? "var(--bk-success-text)" :
-    usernameStatus === "taken" ? "var(--bk-risk-text)" : "var(--bk-muted)";
+    usernameStatus === "available" ? "var(--bk-success)" :
+    usernameStatus === "taken" ? "var(--bk-risk)" : "var(--bk-muted)";
 
   return (
     <AuthBackground>
@@ -195,8 +189,9 @@ export default function SignupPage() {
         <BrandLogo />
         <h1
           style={{
-            fontSize: 22,
-            fontWeight: 800,
+            fontSize: 24,
+            fontWeight: 900,
+            letterSpacing: "-0.02em",
             color: "var(--bk-ink)",
             textAlign: "center",
             margin: "0 0 4px",
